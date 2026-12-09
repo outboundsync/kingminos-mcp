@@ -410,7 +410,7 @@ describe("catalog-driven handlers", () => {
     });
   });
 
-  it("sends person_phone to POST /v1/person/phone with filter, routing.only, and cache bypass", async () => {
+  it("sends person_phone to POST /v1/person/phone with filter, path, routing.only, and cache bypass", async () => {
     const { calls } = captureFetch();
     await withClient(async (client) => {
       await client.callTool({
@@ -421,7 +421,7 @@ describe("catalog-driven handlers", () => {
           phone_types: ["mobile"],
           max_results: 3,
           format: "national",
-          routing: { only: ["wiza"] },
+          routing: { path: "accuracy", only: ["wiza"] },
           cache_bypass: true,
         },
       });
@@ -436,7 +436,7 @@ describe("catalog-driven handlers", () => {
     assert.deepEqual(body.phone_types, ["mobile"]);
     assert.equal(body.max_results, 3);
     assert.equal(body.format, "national");
-    assert.deepEqual(body.routing, { only: ["wiza"] });
+    assert.deepEqual(body.routing, { path: "accuracy", only: ["wiza"] });
     assert.equal(body.first_name, "Anna");
     assert.equal(body.cache_bypass, undefined);
   });
@@ -459,6 +459,11 @@ describe("catalog-driven handlers", () => {
         arguments: { email: "a@b.com", format: "dots" },
       });
       assert.equal(badFormat.isError, true);
+      const badPath = await client.callTool({
+        name: "person_phone",
+        arguments: { email: "a@b.com", routing: { path: "turbo" } },
+      });
+      assert.equal(badPath.isError, true);
     });
     assert.equal(calls.length, 0);
   });
@@ -469,6 +474,8 @@ describe("catalog-driven handlers", () => {
       const tool = listed.tools.find((t) => t.name === "person_phone");
       const description = tool?.description ?? "";
       assert.match(description, /work email or LinkedIn URL/);
+      assert.match(description, /confirmation hop/);
+      assert.match(description, /line_type_unverified/);
       assert.match(description, /conflicting_numbers caps it at low/);
       assert.match(description, /match-only/i);
       assert.match(description, /conflicting_numbers/);

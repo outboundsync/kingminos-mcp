@@ -570,6 +570,13 @@ export const PHONE_TYPE_VALUES = [
   "unknown",
 ] as const;
 
+export const PersonPhonePath = z.enum([
+  "speed",
+  "balance",
+  "accuracy",
+  "coverage",
+]);
+
 export const PersonPhoneInput = {
   email: z
     .string()
@@ -618,11 +625,14 @@ export const PersonPhoneInput = {
     ),
   routing: z
     .object({
+      path: PersonPhonePath.optional().describe(
+        "speed (cheapest vendors race) | balance (default: best single number, no waiting for agreement) | accuracy (independent confirmation for high; a medium single-source or unverified line type still runs the confirmation hop) | coverage (several numbers).",
+      ),
       only: z
         .array(ProviderName)
         .optional()
         .describe(
-          "Vendor isolation: run only these providers. A known provider with no phone hop empties the ladder (not_configured).",
+          "Vendor isolation: run only these providers. An unknown provider is 400 unknown_provider. A known provider with no phone hop empties the ladder (not_configured).",
         ),
       ignore: z
         .array(ProviderName)
@@ -631,7 +641,7 @@ export const PersonPhoneInput = {
     })
     .optional()
     .describe(
-      "Only routing.only / routing.ignore are honored (part of the cache key). path / preset / order are ignored — the ladder is locked.",
+      "path picks the router mode. only / ignore filter the vendor pool. order is ignored — the planner orders vendors.",
     ),
   skip_cache: z
     .boolean()

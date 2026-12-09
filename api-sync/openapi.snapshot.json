@@ -2771,6 +2771,7 @@
           "no_domain",
           "personal_mailbox",
           "provider_error",
+          "provider_timeout",
           "max_credits_reached",
           "insufficient_input",
           "not_configured",
@@ -5146,6 +5147,12 @@
             "nullable": true,
             "type": "string"
           },
+          "max_wait_ms": {
+            "description": "Optional vendor-call window from after pre-call D1, in milliseconds. Omit to keep the path default (12000 on speed/balance, 15000 on accuracy/coverage). Allowed range is 5000 through 30000 (callers may go below the path default). Values outside the range are 400 `validation_failed` (`max_wait_ms_out_of_range`), not clamped. Waiting on vendor fetch is I/O; this does not raise Worker CPU time.\n",
+            "maximum": 30000,
+            "minimum": 5000,
+            "type": "integer"
+          },
           "min_confidence": {
             "$ref": "#/components/schemas/MinConfidence"
           },
@@ -5226,7 +5233,8 @@
                           "found",
                           "not_found",
                           "conflict",
-                          "catch_all"
+                          "catch_all",
+                          "provider_timeout"
                         ],
                         "type": "string"
                       }
@@ -5358,12 +5366,13 @@
             "type": "string"
           },
           "status": {
-            "description": "Only `found` delivers (and bills). `conflict`, `catch_all` and `not_found` bill 0; the answer's `reason_code` says why (zero_hits, person_mismatch, no_match, sources_disagree, below_min_confidence, compliance_blocked, provider_error, …).\n",
+            "description": "Only `found` delivers (and bills). `conflict`, `catch_all`, `provider_timeout` and `not_found` bill 0; the answer's `reason_code` says why (zero_hits, person_mismatch, no_match, sources_disagree, below_min_confidence, compliance_blocked, provider_error, provider_timeout, …). `provider_timeout` means every vendor attempt timed out — not a miss; retry with a larger `max_wait_ms`.\n",
             "enum": [
               "found",
               "not_found",
               "conflict",
-              "catch_all"
+              "catch_all",
+              "provider_timeout"
             ],
             "type": "string"
           }
@@ -6311,7 +6320,7 @@
             "type": "array"
           },
           "routing": {
-            "description": "`path` picks the router mode (speed = cheapest/fastest; balance = best single number, default; accuracy = agreement required; coverage = several numbers). `only` / `ignore` filter the vendor pool (an unknown provider is `400 unknown_provider`). `order` is ignored — the planner orders vendors per request.\n",
+            "description": "`path` picks the router mode (speed = cheapest/fastest; balance = best single number, default; accuracy = independent confirmation for high, else withhold; coverage = several numbers). `only` / `ignore` filter the vendor pool (an unknown provider is `400 unknown_provider`). `order` is ignored — the planner orders vendors per request.\n",
             "properties": {
               "ignore": {
                 "items": {
@@ -6944,7 +6953,7 @@
             "type": "string"
           },
           "confidence": {
-            "description": "Per-number trust. Vendor primary = high, other vendor numbers = medium, independent multi-source agreement = high; a country or line-type contradiction lowers it one level.\n",
+            "description": "Per-number trust. A single source is medium. High requires independent confirmation: two or more uncorrelated sources on the same number, plus an identity match, and a verified line type (US/Canada `fixed_line_or_mobile` without a carrier lookup stays medium and is flagged `line_type_unverified`). A country or line-type contradiction lowers it one level. Correlated vendors count as one source. The answer-layer confidence is this value; a verification-safe hop is not promoted to high.\n",
             "enum": [
               "high",
               "medium",
@@ -6977,7 +6986,7 @@
             "type": "string"
           },
           "flags": {
-            "description": "Verification flags. `country_mismatch`: the number's calling code differs from the person's (or company's) known location. `email_country_mismatch`: only the email ccTLD disagrees (informational). `line_type_mismatch`: the vendor said mobile, the numbering plan says otherwise. Toll-free / premium / shared-cost / pager numbers and the company switchboard are never returned as a person's number (dropped; see `numbers_dropped`).\n",
+            "description": "Verification flags. `country_mismatch`: the number's calling code differs from the person's (or company's) known location. `email_country_mismatch`: only the email ccTLD disagrees (informational). `line_type_mismatch`: the vendor said mobile, the numbering plan says otherwise. `line_type_unverified`: US/Canada number whose numbering plan cannot tell mobile from landline (no carrier lookup). Toll-free / premium / shared-cost / pager numbers and the company switchboard are never returned as a person's number (dropped; see `numbers_dropped`). `type` still follows the vendor label when the plan is ambiguous — this flag does not rewrite `type`, so `phone_types` filters keep working. `multi_source` is independent sources agreeing, not two hops from correlated vendors.\n",
             "items": {
               "enum": [
                 "toll_free",
@@ -6986,6 +6995,7 @@
                 "pager",
                 "voip",
                 "line_type_mismatch",
+                "line_type_unverified",
                 "country_mismatch",
                 "email_country_mismatch",
                 "company_switchboard",
@@ -8516,6 +8526,7 @@
             "items": {
               "properties": {
                 "credits": {
+                  "description": "Internal vendor-spend estimate for this hop (COGS telemetry). Not the caller bill — that is `usage.credits.spent`.\n",
                   "minimum": 0,
                   "type": "number"
                 },
@@ -8709,6 +8720,22 @@
         "description": "`Authorization: Bearer <ROUTER_API_KEY>` only. Bare keys are 401 malformed.\nSalesforce Named Credential Custom auth must emit this via Custom Headers\n(`docs/salesforce-named-cred.md`). Auth Parameters alone do not leave Salesforce.\n",
         "scheme": "bearer",
         "type": "http"
+      },
+      "oauth2": {
+        "description": "OAuth 2.0 sign-in for connectors (`docs/mcp-oauth-design.md` §14).\nAdditive: no operation lists it yet, and API keys (`bearer`) are\nunchanged. Access tokens are for the `https://api.kingminos.com/v1`\naudience and are sent as `Authorization: Bearer <token>`.\n",
+        "flows": {
+          "authorizationCode": {
+            "authorizationUrl": "https://api.kingminos.com/authorize",
+            "refreshUrl": "https://api.kingminos.com/oauth/token",
+            "scopes": {
+              "billing:read": "Read the workspace balance and usage.",
+              "capability:*": "Run lookups (every capability POST and reading their runs).",
+              "offline_access": "Stay signed in with a refresh token."
+            },
+            "tokenUrl": "https://api.kingminos.com/oauth/token"
+          }
+        },
+        "type": "oauth2"
       }
     }
   },
@@ -12045,7 +12072,7 @@
     },
     "/v1/person/email": {
       "post": {
-        "description": "For outbound sequencing and CRM email fill. Send `first_name` +\n`last_name` + `company_domain`, and/or `linkedin_url` (fields top\nlevel or under `person`). A name without a domain is `400` — no\nguessed patterns.\n\nOnly verified addresses are delivered. Paths (`routing.path`, omit =\n`balance`):\n- `speed` — fastest. Floor low. 2 credits on a delivered email.\n- `balance` — a found address is independently checked. Floor\n  medium. 2.5 credits.\n- `accuracy` — two sources plus an independent check when they\n  disagree on whether the address exists. Floor high. 3.5 credits.\n- `coverage` — highest fill; uses `linkedin_url` when sent. Two\n  different addresses are cross-checked: when exactly one passes\n  an independent mailbox check and the other fails, the passing\n  one is delivered at `low` (`conflict_settled_by_check`). Floor\n  low. 5 credits.\n\nConfidence: two independent sources agreeing on the address (two\nfinders, or a finder plus a `valid` independent check) is `high`;\none is `medium`. Two different addresses is `conflict` (coverage\ncross-checks them first). A domain\nthat accepts every address is `catch_all` (withheld). An `invalid`\nindependent check is no answer (`sources_disagree`). A vendor person\nwhose name conflicts with the request, an address on another\ncompany's domain, or a personal mailbox is dropped. All of these bill 0 and return no\naddress. The path floor or `min_confidence` withholds a below-floor\nanswer (`below_min_confidence`, 0 credits). Outcome-priced: only a\ndelivered email bills the path price, once (a flat 0.1 credit when it\ncomes from your own key, BYOK; you pay your vendor directly). Finder checks stop at\n8 s (speed / balance) or 10 s (accuracy / coverage) from request\nstart. A suppressed `linkedin_url` is `451 subject_suppressed`\nbefore any lookup; a found address on the suppression list is\nwithheld (`reason_code` `compliance_blocked`, 0 credits). 30-day\nhits-only cache (replay 0 credits, `usage.cached: true`;\n`skip_cache` / `X-Router-Cache: bypass` skip the read only).\n`DELETE /v1/subjects/{subject_key}` purges cached answers by the\nfound email or the LinkedIn slug. API tenants only — not in\n`openapi.es.yaml`, no Contact/Lead stamping.\n",
+        "description": "For outbound sequencing and CRM email fill. Send `first_name` +\n`last_name` + `company_domain`, and/or `linkedin_url` (fields top\nlevel or under `person`). A name without a domain is `400` — no\nguessed patterns.\n\nOnly verified addresses are delivered. Paths (`routing.path`, omit =\n`balance`):\n- `speed` — fastest. Floor low. 2 credits on a delivered email.\n- `balance` — a found address is independently checked. Floor\n  medium. 2.5 credits.\n- `accuracy` — two sources plus an independent check when they\n  disagree on whether the address exists. Floor high. 3.5 credits.\n- `coverage` — highest fill; uses `linkedin_url` when sent. Two\n  different addresses are cross-checked: when exactly one passes\n  an independent mailbox check and the other fails, the passing\n  one is delivered at `low` (`conflict_settled_by_check`). Floor\n  low. 5 credits.\n\nConfidence: two independent sources agreeing on the address (two\nfinders, or a finder plus a `valid` independent check) is `high`;\none is `medium`. Two different addresses is `conflict` (coverage\ncross-checks them first). A domain\nthat accepts every address is `catch_all` (withheld). An `invalid`\nindependent check is no answer (`sources_disagree`). A vendor person\nwhose name conflicts with the request, an address on another\ncompany's domain, or a personal mailbox is dropped. All of these bill 0 and return no\naddress. The path floor or `min_confidence` withholds a below-floor\nanswer (`below_min_confidence`, 0 credits). Outcome-priced: only a\ndelivered email bills the path price, once (a flat 0.1 credit when it\ncomes from your own key, BYOK; you pay your vendor directly). Finder\nchecks stop at 12 s (speed / balance) or 15 s (accuracy / coverage)\nfrom after pre-call D1 unless `max_wait_ms` changes that window\n(integer, 5000 through 30000; out of range is 400, not clamped). When\nevery vendor attempt times out the answer is `provider_timeout`\n(not `not_found`); retry with a larger `max_wait_ms`. A timeout\nbills 0. A suppressed `linkedin_url` is `451 subject_suppressed`\nbefore any lookup; a found address on the suppression list is\nwithheld (`reason_code` `compliance_blocked`, 0 credits). 30-day\nhits-only cache (replay 0 credits, `usage.cached: true`;\n`skip_cache` / `X-Router-Cache: bypass` skip the read only).\n`DELETE /v1/subjects/{subject_key}` purges cached answers by the\nfound email or the LinkedIn slug. API tenants only — not in\n`openapi.es.yaml`, no Contact/Lead stamping.\n",
         "operationId": "personEmail",
         "parameters": [
           {
@@ -12114,7 +12141,7 @@
             "description": "Decision envelope (provider errors stay 200)"
           },
           "400": {
-            "description": "validation_failed (insufficient_input | invalid_linkedin_url | invalid_domain | min_confidence) | invalid_routing | unknown_provider | invalid_compliance | invalid_explain"
+            "description": "validation_failed (insufficient_input | invalid_linkedin_url | invalid_domain | min_confidence | max_wait_ms_out_of_range) | invalid_routing | unknown_provider | invalid_compliance | invalid_explain"
           },
           "401": {
             "content": {
@@ -12541,7 +12568,7 @@
     },
     "/v1/person/phone": {
       "post": {
-        "description": "For outbound dialing and contactability gates. Input is an `email` (the\nSmartlead / Clay primary) or a `linkedin_url` (one is required);\n`first_name` / `last_name` are used only to reject a profile that\nbelongs to someone else (`person_mismatch`) — a name never infers\nanything.\n\n\"A wrong value is\nworse than a missing one\" — numbers without a `+` country code are\ndropped, never guessed. Conflicting numbers return the best guess\nat low confidence with all candidates in `phones[]`.\n\nAgent-managed router, answers in < 10 s. A vendor behind a delivered\nnumber that ran on your own key (BYOK) bills a flat 0.1 credit instead\nof its price. Sources run under a ~8.5 s budget; a source not\nback in time is dropped (bills 0).\n`routing.path` is the product:\n`speed` — fastest sources only, cap 10;\n`balance` (default) — best single number by source, region and\nline type, no waiting for agreement;\n`accuracy` — exactly one number (`conflicting_numbers` caps it at low,\nso the default high floor withholds it and bills 0; verify the candidates);\n`coverage` — up to 5 ranked numbers, each returned\nnumber's vendor bills, cap 58. `consensus` and `do_not_call` are on every\nnumber (consensus gates safety only in accuracy). Only vendors behind\nreturned numbers bill, capped at the path cap (speed 10 / balance and accuracy 38 / coverage 58); a miss bills 0.\n\nOptionality: `phone_types` filters the answer\n(`mobile` | `landline` | `other` | `unknown`; omit = any) and\n`max_results` (1–10, default 3) caps the ranked list. The response\nreturns the typed ranked `phones` (mobile first) plus a `best_phone`\nhonoring the filter. A vendor that can return none of the requested\ntypes is not called: 0 credits,\n`insufficient_input` (`noop`).\n\nOutput format: every phone carries `e164`,\n`formats` (`e164`, `international`, `national`, `digits`,\n`digits_national`), `country_code` and `calling_code`; the optional\n`format` request field (default `e164`) picks which one fills\n`number`. Backward compatible: omit it and `number` stays E.164.\n\nVerification (no extra vendor cost): every number\nis checked with libphonenumber (valid + possible; invalid numbers are\ndropped), typed from the numbering plan where definitive\n(`line_type`), screened for junk (repeated / sequential digits, NANP\n555-01xx), and checked against the person's or company's known\ncountry. Toll-free, premium, shared-cost, pager and company\nswitchboard numbers are not a direct dial and are dropped. Each phone\ncarries `confidence`, `flags` and `sources`; a hit\nwhose only numbers were dropped is a miss and bills 0. No carrier /\nHLR lookup is made — `line_type` is not proof the line is live.\n\n`decision.outcome` `hit` iff a matching number was found; nothing →\n`zero_hits` (`miss`, `result.person` null); conflicting numbers across\nvendors → `conflicting_numbers` flag; no vendor answered →\n`provider_error` (`error`) or the skip reason (`noop`).\n30-day D1 cache keyed on the request filter: a repeat call replays with\n`usage.cached: true` at 0 credits; `skip_cache`,\n`X-Router-Cache: bypass`, or `Cache-Control: no-cache` skip the read\n(the fresh answer is still written). `DELETE /v1/subjects/{subject_key}`\npurges cached answers. API tenants only — not in `openapi.es.yaml`, no\nContact/Lead stamping.\n",
+        "description": "For outbound dialing and contactability gates. Input is an `email` (the\nSmartlead / Clay primary) or a `linkedin_url` (one is required);\n`first_name` / `last_name` are used only to reject a profile that\nbelongs to someone else (`person_mismatch`) — a name never infers\nanything.\n\n\"A wrong value is\nworse than a missing one\" — numbers without a `+` country code are\ndropped, never guessed. Conflicting numbers return the best guess\nat low confidence with all candidates in `phones[]`.\n\nAgent-managed router, answers in < 10 s. A vendor behind a delivered\nnumber that ran on your own key (BYOK) bills a flat 0.1 credit instead\nof its price. Sources run under a ~8.5 s budget; a source not\nback in time is dropped (bills 0).\n`routing.path` is the product:\n`speed` — fastest sources only, cap 10;\n`balance` (default) — best single number by source, region and\nline type, no waiting for agreement;\n`accuracy` — exactly one number; a below-floor cheaper answer\n(medium from one source or an unverified line type included) still\nruns the confirmation hop. `conflicting_numbers` caps it at low, so the\ndefault high floor withholds it and bills 0; verify the candidates;\n`coverage` — up to 5 ranked numbers, each returned\nnumber's vendor bills, cap 58. `consensus` and `do_not_call` are on every\nnumber (consensus gates safety only in accuracy). Only vendors behind\nreturned numbers bill, capped at the path cap (speed 10 / balance and accuracy 38 / coverage 58); a miss bills 0.\n\nOptionality: `phone_types` filters the answer\n(`mobile` | `landline` | `other` | `unknown`; omit = any) and\n`max_results` (1–10, default 3) caps the ranked list. The response\nreturns the typed ranked `phones` (mobile first) plus a `best_phone`\nhonoring the filter. A vendor that can return none of the requested\ntypes is not called: 0 credits,\n`insufficient_input` (`noop`).\n\nOutput format: every phone carries `e164`,\n`formats` (`e164`, `international`, `national`, `digits`,\n`digits_national`), `country_code` and `calling_code`; the optional\n`format` request field (default `e164`) picks which one fills\n`number`. Backward compatible: omit it and `number` stays E.164.\n\nVerification (no extra vendor cost): every number\nis checked with libphonenumber (valid + possible; invalid numbers are\ndropped), typed from the numbering plan where definitive\n(`line_type`), screened for junk (repeated / sequential digits, NANP\n555-01xx), and checked against the person's or company's known\ncountry. Toll-free, premium, shared-cost, pager and company\nswitchboard numbers are not a direct dial and are dropped. Each phone\ncarries `confidence`, `flags` and `sources`; a hit\nwhose only numbers were dropped is a miss and bills 0. A single\nsource is medium; high needs independent confirmation (two\nuncorrelated sources, an identity match, and a verified line type).\nNANP `fixed_line_or_mobile` is flagged `line_type_unverified` and stays\nmedium until a carrier lookup exists. No carrier / HLR lookup is\nmade — `line_type` is not proof the line is live. `type` is not\nrewritten when the plan is ambiguous.\n\n`decision.outcome` `hit` iff a matching number was found; nothing →\n`zero_hits` (`miss`, `result.person` null); conflicting numbers across\nvendors → `conflicting_numbers` flag; no vendor answered →\n`provider_error` (`error`) or the skip reason (`noop`).\n30-day D1 cache keyed on the request filter: a repeat call replays with\n`usage.cached: true` at 0 credits; `skip_cache`,\n`X-Router-Cache: bypass`, or `Cache-Control: no-cache` skip the read\n(the fresh answer is still written). `DELETE /v1/subjects/{subject_key}`\npurges cached answers. API tenants only — not in `openapi.es.yaml`, no\nContact/Lead stamping.\n",
         "operationId": "personPhone",
         "parameters": [
           {

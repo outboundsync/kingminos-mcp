@@ -3,7 +3,11 @@ import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { type ZodTypeAny, z } from "zod";
 import { isAdminBearer, registerAdminTools } from "./admin-tools.js";
 import { LIVE_RESOURCE_ROUTES, type ToolName } from "./catalog.js";
-import { PRODUCT_NAME, VERSION } from "./config.js";
+import {
+  PRODUCT_NAME,
+  personEmailUpstreamTimeoutMs,
+  VERSION,
+} from "./config.js";
 import {
   DIRECTORY_INSTRUCTIONS,
   DIRECTORY_TOOL_COPY,
@@ -563,9 +567,9 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     title: "Find a person's work email",
     description: [
       "What is this person's work email? For outbound sequencing and CRM email fill. Send first_name + last_name + company_domain (the name route) and/or linkedin_url (the LinkedIn route); at least one route is required. A name without a domain, or a domain without a name and no linkedin_url, is 400 insufficient_input (no guessed patterns). A LinkedIn company page is 400 invalid_linkedin_url.",
-      "Only verified addresses are delivered. result.status found | not_found | conflict | catch_all; result.email and result.email_status (valid) on found only; result.route name | linkedin; result.confidence (two independent sources agreeing on the address is high, one is medium); result.flags (single_source, verified_by_second_vendor, finders_agree, person_mismatch, domain_mismatch). Two different addresses are a conflict. A domain that accepts every address is catch_all (withheld). A vendor person whose name conflicts with the request, an address on another company's domain, or a personal mailbox is dropped.",
-      "routing.path: speed (one finder; a second only when the first found nothing; floor low) | balance (default; speed plus an independent mailbox check on the found address; floor medium) | accuracy (two finders, plus the independent check when only one found it; floor high) | coverage (accuracy plus the LinkedIn route when linkedin_url is sent; floor low). min_confidence overrides the path floor; a below-floor answer is withheld (below_min_confidence).",
-      "Cost is outcome-priced by path: only a delivered answer is billed; misses, catch-alls and conflicts are not (nor are mismatches, withheld answers or timeouts).",
+      "Only verified addresses are delivered. result.status found | not_found | conflict | catch_all | provider_timeout; result.email and result.email_status (valid) on found only; result.route name | linkedin; result.confidence (two independent sources agreeing on the address is high, one is medium); result.flags (single_source, verified_by_second_vendor, finders_agree, person_mismatch, domain_mismatch). Two different addresses are a conflict. A domain that accepts every address is catch_all (withheld). provider_timeout means every vendor attempt timed out (0 credits) — retry with a larger max_wait_ms; it is not not_found and does not mean no email exists; follow next_steps. A vendor person whose name conflicts with the request, an address on another company's domain, or a personal mailbox is dropped.",
+      "routing.path: speed (one finder; a second only when the first found nothing; floor low) | balance (default; speed plus an independent mailbox check on the found address; floor medium) | accuracy (two finders, plus the independent check when only one found it; floor high) | coverage (accuracy plus the LinkedIn route when linkedin_url is sent; floor low). min_confidence overrides the path floor; a below-floor answer is withheld (below_min_confidence). Optional max_wait_ms (5000–30000) sets the vendor window from after pre-call D1; omit for 12000 on speed/balance and 15000 on accuracy/coverage.",
+      "Cost is outcome-priced by path: only a delivered answer is billed; misses, catch-alls, conflicts and provider_timeout are not (nor are mismatches, withheld answers or other timeouts).",
       "30-day hits-only cache: repeats replay with usage.cached true at 0 credits; skip_cache skips the read. A suppressed linkedin_url is 451 subject_suppressed; a found address on the suppression list is withheld (compliance_blocked, 0 credits).",
       "API tenants only; spends credits unless dry_run is true. Does not write SFDC.",
     ].join(" "),
@@ -897,7 +901,13 @@ export function createKingMinosServer(context: ToolContext): McpServer {
       extra: { signal?: AbortSignal },
     ) => {
       try {
-        const built = spec.buildRequest(asRecord(args));
+        const record = asRecord(args);
+        const built = spec.buildRequest(record);
+        const maxWaitMs =
+          route.tool === "person_email" &&
+          typeof record.max_wait_ms === "number"
+            ? record.max_wait_ms
+            : undefined;
         const payload = await apiRequest({
           method: asApiMethod(route.method),
           path: encodePath(route.path, built.pathParams),
@@ -907,6 +917,9 @@ export function createKingMinosServer(context: ToolContext): McpServer {
           headers: built.headers,
           signal: extra.signal,
           baseUrl: requestBaseUrl,
+          ...(route.tool === "person_email"
+            ? { timeoutMs: personEmailUpstreamTimeoutMs(maxWaitMs) }
+            : {}),
           ...(context.fetchImpl ? { fetchImpl: context.fetchImpl } : {}),
         });
         const structuredContent = card

@@ -195,6 +195,8 @@ export const DIRECTORY_TOOL_COPY: Readonly<
       last_name: "The person's last name.",
       company_domain: "The person's company domain, like acme.com.",
       linkedin_url: PERSON.linkedin_url,
+      max_wait_ms:
+        "Optional vendor wait in milliseconds (5000–30000). Use a higher value for LinkedIn URLs or after provider_timeout.",
     },
   },
   email_verify: {

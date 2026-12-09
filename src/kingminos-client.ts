@@ -22,6 +22,8 @@ export interface ApiRequestOptions {
   body?: unknown;
   signal?: AbortSignal;
   baseUrl?: string;
+  /** Override the default upstream abort window (milliseconds). */
+  timeoutMs?: number;
   /** OAuth callers: send over the `AUTH_SERVER` service binding instead of public fetch. */
   fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
 }
@@ -168,8 +170,9 @@ async function once(options: ApiRequestOptions): Promise<unknown> {
     throw cancelledError();
   }
 
+  const timeoutMs = options.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const onAbort = () => controller.abort();
   options.signal?.addEventListener("abort", onAbort);
 
@@ -257,7 +260,7 @@ async function once(options: ApiRequestOptions): Promise<unknown> {
       }
       throw new KingMinosApiError({
         code: "timeout",
-        message: `KingMinos API did not answer within ${UPSTREAM_TIMEOUT_MS / 1000}s.`,
+        message: `KingMinos API did not answer within ${timeoutMs / 1000}s.`,
         remediation: remediationFor("timeout"),
         retryable: methodAwareRetryable({
           method: options.method,

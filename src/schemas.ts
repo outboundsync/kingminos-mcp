@@ -1023,6 +1023,15 @@ export const PersonEmailInput = {
     .boolean()
     .optional()
     .describe("Skip the 30-day cache read (a fresh hit is still written)."),
+  max_wait_ms: z
+    .number()
+    .int()
+    .min(5_000)
+    .max(30_000)
+    .optional()
+    .describe(
+      "Vendor-call window in milliseconds from after pre-call D1 (cache, credentials, insert-run). Omit for path defaults (12000 on speed/balance, 15000 on accuracy/coverage). LinkedIn-only lookups often need 10–18s; raise toward 30000 on slow profiles or after provider_timeout. Out-of-range values are 400 validation_failed, not clamped.",
+    ),
   ...CommonRunOptions,
 };
 

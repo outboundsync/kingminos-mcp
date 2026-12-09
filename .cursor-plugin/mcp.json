@@ -2,7 +2,7 @@
   "mcpServers": {
     "kingminos": {
       "url": "https://mcp.kingminos.com/mcp",
-      "timeout": 45,
+      "timeout": 60,
       "auth": {
         "CLIENT_ID": "o9WWVXLp1M2GPrSo",
         "scopes": ["capability:*", "offline_access"]

@@ -18,14 +18,16 @@ export const PERSON_EMAIL_MAX_WAIT_MS_MAX = 30_000;
 /** Default vendor windows when `max_wait_ms` is omitted (accuracy/coverage path). */
 export const PERSON_EMAIL_DEFAULT_MAX_WAIT_MS_SLOW = 15_000;
 /** Pre-call D1 (cache, credentials, insert-run) budget before the vendor timer starts. */
-export const PERSON_EMAIL_PRECALL_BUFFER_MS = 5_000;
-/** Minimum MCP→API wait so a 30s `max_wait_ms` is not cut off server-side. */
-export const PERSON_EMAIL_MIN_UPSTREAM_TIMEOUT_MS = 35_000;
+export const PERSON_EMAIL_PRECALL_BUFFER_MS = 15_000;
 /**
- * Recommended Cursor `mcp.json` `timeout` (seconds) for KingMinos so
- * `person_email` can use the full 30s vendor window plus pre-call work.
+ * Minimum MCP→API wait (default 15s vendor window + pre-call/post envelope).
  */
-export const MCP_KINGMINOS_CLIENT_TIMEOUT_SEC = 45;
+export const PERSON_EMAIL_MIN_UPSTREAM_TIMEOUT_MS = 30_000;
+/**
+ * Recommended Cursor `mcp.json` `timeout` (seconds) for KingMinos — must
+ * outlast `personEmailUpstreamTimeoutMs` (45s at max `max_wait_ms`).
+ */
+export const MCP_KINGMINOS_CLIENT_TIMEOUT_SEC = 60;
 
 export function personEmailUpstreamTimeoutMs(
   maxWaitMs: number | undefined,

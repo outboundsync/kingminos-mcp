@@ -9,7 +9,7 @@
   The tool accepts optional `max_wait_ms` (5000–30000) and documents
   `result.status` / `answer.outcome` `provider_timeout` (every vendor
   attempt timed out, 0 credits — retry with a larger `max_wait_ms`, not
-  `not_found`). Upstream waits for `person_email` scale with
-  `max_wait_ms` so a 30 s vendor window is not aborted at 30 s.
-  Cursor/`mcp.json` examples and the Marketplace plugin use `timeout`:
-  45 (seconds).
+  `not_found`). Upstream waits for `person_email` scale with `max_wait_ms` (up to 45 s
+  MCP→API at 30 s vendor window). Cursor/`mcp.json` examples and the
+  Marketplace plugin use `timeout`: 60 (seconds), above that upstream
+  abort.

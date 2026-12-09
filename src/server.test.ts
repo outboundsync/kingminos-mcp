@@ -788,6 +788,7 @@ describe("catalog-driven handlers", () => {
           min_confidence: "high",
           routing: { path: "coverage" },
           skip_cache: true,
+          max_wait_ms: 28_000,
           external_ref: "row-7",
           compliance: { soc2: true },
         },
@@ -806,6 +807,7 @@ describe("catalog-driven handlers", () => {
     assert.equal(body.min_confidence, "high");
     assert.deepEqual(body.routing, { path: "coverage" });
     assert.equal(body.skip_cache, true);
+    assert.equal(body.max_wait_ms, 28_000);
     assert.equal(body.external_ref, "row-7");
     assert.deepEqual(body.compliance, { soc2: true });
   });
@@ -877,11 +879,18 @@ describe("catalog-driven handlers", () => {
       assert.match(verify, /Credits: speed /);
       assert.match(find, /this person's work email\?/i);
       assert.match(find, /outcome-priced by path/);
+      assert.match(find, /provider_timeout/);
+      assert.match(find, /not not_found and does not mean no email exists/i);
+      assert.match(find, /max_wait_ms/);
+      assert.match(
+        verify,
+        /only a delivered answer is billed; misses, catch-alls and conflicts are not/,
+      );
+      assert.match(
+        find,
+        /only a delivered answer is billed; misses, catch-alls, conflicts and provider_timeout are not/,
+      );
       for (const description of [verify, find]) {
-        assert.match(
-          description,
-          /only a delivered answer is billed; misses, catch-alls and conflicts are not/,
-        );
         for (const path of ["speed", "balance", "accuracy", "coverage"]) {
           assert.match(description, new RegExp(`\\b${path} \\(`));
         }
@@ -916,6 +925,7 @@ describe("catalog-driven handlers", () => {
       "min_confidence",
       "routing",
       "skip_cache",
+      "max_wait_ms",
       "dry_run",
       "external_ref",
       "compliance",
@@ -923,6 +933,33 @@ describe("catalog-driven handlers", () => {
       assert.ok(findKeys.has(key), key);
     }
     assert.equal(findKeys.has("email"), false);
+  });
+
+  it("rejects out-of-range max_wait_ms on person_email before calling the API", async () => {
+    const { calls } = captureFetch();
+    await withClient(async (client) => {
+      const low = await client.callTool({
+        name: "person_email",
+        arguments: {
+          first_name: "Anna",
+          last_name: "Example",
+          company_domain: "example.com",
+          max_wait_ms: 4_000,
+        },
+      });
+      assert.equal(low.isError, true);
+      const high = await client.callTool({
+        name: "person_email",
+        arguments: {
+          first_name: "Anna",
+          last_name: "Example",
+          company_domain: "example.com",
+          max_wait_ms: 35_000,
+        },
+      });
+      assert.equal(high.isError, true);
+    });
+    assert.equal(calls.length, 0);
   });
 
   it("accepts email.verify and person.email capabilities on submit_feedback", async () => {

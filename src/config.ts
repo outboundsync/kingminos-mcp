@@ -11,6 +11,37 @@ export const DEFAULT_API_BASE_URL = "https://api.kingminos.com";
 export const DEFAULT_PORT = 8080;
 export const DEFAULT_LISTEN_HOST = "127.0.0.1";
 export const UPSTREAM_TIMEOUT_MS = 30_000;
+
+/** `POST /v1/person/email` vendor window bounds (API rejects outside this range). */
+export const PERSON_EMAIL_MAX_WAIT_MS_MIN = 5_000;
+export const PERSON_EMAIL_MAX_WAIT_MS_MAX = 30_000;
+/** Default vendor windows when `max_wait_ms` is omitted (accuracy/coverage path). */
+export const PERSON_EMAIL_DEFAULT_MAX_WAIT_MS_SLOW = 15_000;
+/** Pre-call D1 (cache, credentials, insert-run) budget before the vendor timer starts. */
+export const PERSON_EMAIL_PRECALL_BUFFER_MS = 5_000;
+/** Minimum MCP→API wait so a 30s `max_wait_ms` is not cut off server-side. */
+export const PERSON_EMAIL_MIN_UPSTREAM_TIMEOUT_MS = 35_000;
+/**
+ * Recommended Cursor `mcp.json` `timeout` (seconds) for KingMinos so
+ * `person_email` can use the full 30s vendor window plus pre-call work.
+ */
+export const MCP_KINGMINOS_CLIENT_TIMEOUT_SEC = 45;
+
+export function personEmailUpstreamTimeoutMs(
+  maxWaitMs: number | undefined,
+): number {
+  const wait =
+    typeof maxWaitMs === "number" &&
+    Number.isInteger(maxWaitMs) &&
+    maxWaitMs >= PERSON_EMAIL_MAX_WAIT_MS_MIN &&
+    maxWaitMs <= PERSON_EMAIL_MAX_WAIT_MS_MAX
+      ? maxWaitMs
+      : PERSON_EMAIL_DEFAULT_MAX_WAIT_MS_SLOW;
+  return Math.max(
+    PERSON_EMAIL_MIN_UPSTREAM_TIMEOUT_MS,
+    wait + PERSON_EMAIL_PRECALL_BUFFER_MS,
+  );
+}
 export const RETRY_DELAY_MS = 1_000;
 export const MAX_RATE_LIMIT_WAIT_MS = 5_000;
 export const MAX_REQUEST_BODY_BYTES = 1_048_576;

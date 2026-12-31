@@ -9,10 +9,12 @@ The workflow message tells you the mode:
 
 ## What changed
 
-- `api-sync/openapi.live.json` is the new spec (canonical JSON, sorted keys). In update mode, `git diff --no-index api-sync/openapi.snapshot.json api-sync/openapi.live.json` shows what changed in the API.
-- `inventory/openapi-surfaces.json` was already refreshed from the new spec. `git diff -- inventory/openapi-surfaces.json` shows added or removed tool operations (`operations[]`, tool names already snake_case), new provider enum values (`providers[]`, `credentialProviders[]`), newly excluded operationIds and price changes (`pricing`, copied from each capability's `x-kingminos-pricing`).
+You have no shell: you can only read files and edit the ones listed below. The workflow prepared these for you (it deletes the `api-sync/` ones, except the snapshot, after you finish):
+
+- `api-sync/openapi.live.json` is the new spec (canonical JSON, sorted keys). In update mode, `api-sync/openapi.diff` is the diff from `api-sync/openapi.snapshot.json` to it.
+- `inventory/openapi-surfaces.json` was already refreshed from the new spec. `api-sync/inventory.diff` shows added or removed tool operations (`operations[]`, tool names already snake_case), new provider enum values (`providers[]`, `credentialProviders[]`), newly excluded operationIds and price changes (`pricing`, copied from each capability's `x-kingminos-pricing`).
 - `src/pricing.generated.ts` was already rewritten from the inventory's `pricing`. Every capability tool's description ends with a `Credits: …` line rendered from it at build time. A price change needs no edit from you.
-- `npm run check:surfaces` lists missing and extra tools and routes. `npm run check:providers` lists missing and extra provider enum values. Both compare the code with the refreshed inventory.
+- `api-sync/contract.txt` is what `npm run check:surfaces` (missing and extra tools and routes) and `npm run check:providers` (missing and extra provider enum values) say about today's code against the refreshed inventory. Fix everything it lists.
 
 ## What to update
 
@@ -22,7 +24,7 @@ Only edit files under `src/` and `test/`, and the tool sections of `README.md`.
   - `src/catalog.ts`: add the name to the `ToolName` union and a `LIVE_RESOURCE_ROUTES` row (method, path with `{param}` names as in the spec, tool).
   - `src/schemas.ts`: a Zod input shape built from the operation's parameters and request body in the spec (required fields, enums, limits, descriptions).
   - `src/server.ts`: a `TOOL_SPECS` entry (`title`, `description`, `inputSchema`, `annotations`, `buildRequest`). Pick annotations from the existing constants by what the call does (read, lookup, write, destroy). Descriptions say what the agent gets back and, in words only, what bills (for example "only a delivered answer bills; a miss is free"), in the style of the neighbouring tools. A capability tool uses `buildRequest: capabilityRequest`; its price line is added automatically from the spec's `x-kingminos-pricing`.
-  - Tests that list every tool: `EXPECTED_TOOLS` in `src/check-surfaces.test.ts`, `EXPECTED_TITLES` in `src/directory-hygiene.test.ts`, the per-tool sample arguments in `src/server.test.ts`, plus any other test that `npm test` shows failing.
+  - Tests that list every tool: `EXPECTED_TOOLS` in `src/check-surfaces.test.ts`, `EXPECTED_TITLES` in `src/directory-hygiene.test.ts`, the per-tool sample arguments in `src/server.test.ts`, plus any other test your change makes wrong (search `src/*.test.ts` for a neighbouring tool's name).
   - `README.md`: a row in the `## Tools` table, in the same order as `LIVE_RESOURCE_ROUTES`. If the tool changes workspace state, add it to the "Confirm … with the user" sentence under the table.
 - **Operation removed from `operations[]`:** remove its tool from all of the places above.
 - **Changed request or response for an existing tool** (new or removed fields, enums, required fields, limits, path or query parameters, behaviour the description states): update that tool's Zod shape, `buildRequest`, description and README row.
@@ -45,5 +47,5 @@ Do not edit:
 - One tool per operation, named by the rule above. Never rename an existing tool unless its operation's `operationId` changed in the spec.
 - If the change doesn't affect any tool (for example only a description or an example in the spec changed), change nothing.
 - Don't commit, push, create branches or open pull requests.
-- When you're done, run `npm run typecheck`, `npm run lint` (`npm run format` fixes formatting), `npm run check:surfaces`, `npm run check:providers`, `npm test` and `npm run smoke`, and fix anything they report in the files you may edit.
-- End your last message with a line that starts `Summary:`, followed by a short plain-text summary: which tools you added, removed or changed and why, which checks still fail and why, and anything a human should check. The workflow puts it in the pull request.
+- The workflow formats your files and runs the typecheck, lint, contract checks, tests and smoke test after you finish, and puts the results in the pull request. Before you end, re-read your edits against the spec, the types they use and the tests that cover them.
+- End your last message with a line that starts `Summary:`, followed by a short plain-text summary: which tools you added, removed or changed and why, and anything a human should check. The workflow puts it in the pull request.

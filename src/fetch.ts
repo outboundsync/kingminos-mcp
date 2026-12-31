@@ -6,6 +6,8 @@ import {
   apiBaseUrl,
   DOCUMENTATION_URL,
   ICON_URL,
+  MAX_BATCH_MESSAGES,
+  MAX_REQUEST_BODY_BYTES,
   MCP_PROTOCOL,
   PRIVACY_URL,
   PRODUCT_NAME,
@@ -325,10 +327,71 @@ function challengeResponse(
   });
 }
 
-async function serveMcp(
+/** The body, or null once it passes `max`. Stops reading there. */
+async function readBodyCapped(
   request: Request,
+  max: number,
+): Promise<Uint8Array | null> {
+  const reader = request.body?.getReader();
+  if (!reader) {
+    return new Uint8Array();
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
+/** True for a JSON-RPC batch over the limit. Bad JSON is left to the SDK's own error. */
+function batchTooLong(body: Uint8Array): boolean {
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(body));
+    return Array.isArray(parsed) && parsed.length > MAX_BATCH_MESSAGES;
+  } catch {
+    return false;
+  }
+}
+
+async function serveMcp(
+  incoming: Request,
   context: Parameters<typeof createKingMinosServer>[0],
 ): Promise<Response> {
+  let request = incoming;
+  if (incoming.method === "POST") {
+    const body = await readBodyCapped(incoming, MAX_REQUEST_BODY_BYTES);
+    if (body === null) {
+      return jsonResponse(413, { error: "Payload too large" });
+    }
+    if (batchTooLong(body)) {
+      return jsonResponse(400, {
+        error: "Batch too long",
+        hint: `Send at most ${MAX_BATCH_MESSAGES} messages in one request.`,
+      });
+    }
+    request = new Request(incoming.url, {
+      method: "POST",
+      headers: incoming.headers,
+      body,
+      signal: incoming.signal,
+    });
+  }
   const server = createKingMinosServer(context);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,

@@ -109,8 +109,8 @@ The live API spec is the source of truth for the tool list. The `API sync` workf
 
 1. It fetches `https://api.kingminos.com/openapi.json`, canonicalises it with `jq -S .` and compares it with `api-sync/openapi.snapshot.json`. A failed fetch or a body that isn't an OpenAPI document fails the run.
 2. If the spec changed, it refreshes `inventory/openapi-surfaces.json` from that same spec (`npm run inventory:refresh`; deny-lists and provider pins are kept).
-3. A Cursor CLI agent updates the tools in `src/`, the tests and the README tool table, following `.github/prompts/api-sync.md`. It can't write anywhere else, and it never adds account/auth or admin tools.
-4. It writes the new snapshot, runs the `OpenAPI tool contract` checks and opens or updates a PR on `chore/api-sync` with the agent's notes and each check's result.
+3. A Cursor CLI agent updates the tools in `src/`, the tests and the README tool table, following `.github/prompts/api-sync.md`. It has no shell, can't write anywhere else, and never adds account/auth or admin tools.
+4. A second job, on a fresh machine without secrets, writes the new snapshot and runs the `OpenAPI tool contract` checks. A third opens or updates a PR on `chore/api-sync` with the agent's notes and each check's result.
 
 The deterministic gate is the existing contract check: `check:surfaces` fails on any missing, extra or misnamed tool or route versus `operations[]`, and `check:providers` on any provider enum drift. A hand edit that drifts fails the same required check. Before the first sync PR merges there is no snapshot; that first run audits every tool against the whole spec.
 

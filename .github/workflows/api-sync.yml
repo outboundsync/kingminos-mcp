@@ -439,7 +439,7 @@ jobs:
           # Empty when the agent did not run or changed nothing.
           if [ -s "$in/agent.patch" ]; then git apply --binary "$in/agent.patch"; fi
           # What the pre-commit hook would do for a human.
-          npx biome check --write --no-errors-on-unmatched src test || true
+          npx biome check --write --no-errors-on-unmatched src test README.md || true
           git status --short
 
       # The agent's text already passed the leak check.

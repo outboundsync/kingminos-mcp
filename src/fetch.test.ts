@@ -9,6 +9,8 @@ import { LIVE_RESOURCE_ROUTES } from "./catalog.js";
 import {
   DOCUMENTED_PUBLIC_MCP_URL,
   ICON_URL,
+  MAX_BATCH_MESSAGES,
+  MAX_REQUEST_BODY_BYTES,
   MCP_PROTOCOL,
   PRIVACY_URL,
   SERVICE_NAME,
@@ -254,6 +256,68 @@ describe("handleFetch public routes", () => {
     );
     assert.equal(options.status, 204);
     assert.equal(options.headers.get("allow"), MCP_ALLOW_METHODS);
+  });
+});
+
+describe("request limits on the hosted endpoint", () => {
+  const post = (body: string | ReadableStream<Uint8Array>) =>
+    handleFetch(
+      new Request("https://mcp.kingminos.com/mcp", {
+        method: "POST",
+        headers: {
+          host: "mcp.kingminos.com",
+          authorization: "Bearer smoke-list-only",
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body,
+        duplex: "half",
+      } as RequestInit),
+      {},
+      { mode: "worker" },
+    );
+  const ping = (id: number) => ({ jsonrpc: "2.0", id, method: "ping" });
+
+  it("stops reading a body at 1 MB", async () => {
+    let sent = 0;
+    const chunk = new Uint8Array(64 * 1024).fill(0x20);
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    const response = await post(endless);
+    assert.equal(response.status, 413);
+    assert.ok(sent < MAX_REQUEST_BODY_BYTES + 4 * chunk.byteLength, `${sent}`);
+  });
+
+  it("accepts a body of exactly 1 MB", async () => {
+    const json = JSON.stringify(ping(1));
+    const response = await post(json.padEnd(MAX_REQUEST_BODY_BYTES, " "));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      jsonrpc: "2.0",
+      id: 1,
+      result: {},
+    });
+  });
+
+  it("caps the number of messages in a batch", async () => {
+    const batch = (n: number) =>
+      JSON.stringify(Array.from({ length: n }, (_, i) => ping(i + 1)));
+    const full = await post(batch(MAX_BATCH_MESSAGES));
+    assert.equal(full.status, 200);
+    assert.equal(((await full.json()) as unknown[]).length, MAX_BATCH_MESSAGES);
+    const over = await post(batch(MAX_BATCH_MESSAGES + 1));
+    assert.equal(over.status, 400);
+    assert.match(await over.text(), /at most 50 messages/);
+  });
+
+  it("still answers bad JSON with a parse error", async () => {
+    const response = await post("{not json");
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /-32700/);
   });
 });
 

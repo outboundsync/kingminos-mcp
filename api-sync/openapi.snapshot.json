@@ -2771,6 +2771,7 @@
           "no_domain",
           "personal_mailbox",
           "provider_error",
+          "provider_timeout",
           "max_credits_reached",
           "insufficient_input",
           "not_configured",
@@ -2800,7 +2801,7 @@
       "DescriptionResult": {
         "properties": {
           "candidates": {
-            "description": "Ranked candidates on conflict or a below-floor withhold.",
+            "description": "Ranked candidates on conflict, or the withheld text when its below-floor hop was charged. Empty when the withhold billed 0.",
             "items": {
               "properties": {
                 "confidence": {
@@ -3890,7 +3891,7 @@
             "nullable": true
           },
           "email_validation": {
-            "description": "Layer-1 bounce / catch-all / SEG / role fields when present",
+            "description": "Layer-1 bounce / catch-all / SEG / role fields when present. Null when the answer bills 0 (`employment` `unknown` without a hard bounce).",
             "nullable": true,
             "properties": {
               "email_status": {
@@ -3972,7 +3973,7 @@
             "nullable": true
           },
           "soft_miss": {
-            "description": "Deterministic label on every completed run. Not a fifth send/block outcome. `vendor_conflict` when email / employment / corroboration sources disagree.\n",
+            "description": "Deterministic label on every completed run. Not a fifth send/block outcome. `vendor_conflict` when email / employment / corroboration sources disagree. An `unknown` that bills 0 says `other` instead of the two mailbox labels (`email_ok_job_unknown`, `catch_all_or_seg_or_role`).\n",
             "enum": [
               "still_there_clear",
               "left_clear",
@@ -4504,7 +4505,7 @@
             "type": "integer"
           },
           "icon_source_url": {
-            "description": "Original third-party URL the copy was fetched from. Audit only — do not stamp this.",
+            "description": "Original third-party URL the copy was fetched from. Audit only — do not stamp this. Null on an unbilled below-floor withhold.",
             "nullable": true,
             "type": "string"
           },
@@ -4697,7 +4698,7 @@
         "type": "object"
       },
       "MinConfidence": {
-        "description": "Optional write floor. Overrides the path default (speed / coverage / no-path = low, balance = medium, accuracy = high). A candidate below the floor is withheld: the field is blank, `answer.confidence` stays the withheld value, candidates stay in evidence, and the run bills as that capability's miss.\n",
+        "description": "Optional write floor. Overrides the path default (speed / coverage / no-path = low, balance = medium, accuracy = high). A candidate below the floor is withheld: the field is blank, `answer.confidence` stays the withheld value, and the run bills as that capability's miss. When the run billed 0, the withheld value is not returned anywhere in the body, including evidence, candidates and cache replays.\n",
         "enum": [
           "high",
           "medium",
@@ -5146,6 +5147,12 @@
             "nullable": true,
             "type": "string"
           },
+          "max_wait_ms": {
+            "description": "Optional vendor-call window from after pre-call D1, in milliseconds. Omit to keep the path default (12000 on speed/balance, 15000 on accuracy/coverage). Allowed range is 5000 through 30000 (callers may go below the path default). Values outside the range are 400 `validation_failed` (`max_wait_ms_out_of_range`), not clamped. Waiting on vendor fetch is I/O; this does not raise Worker CPU time.\n",
+            "maximum": 30000,
+            "minimum": 5000,
+            "type": "integer"
+          },
           "min_confidence": {
             "$ref": "#/components/schemas/MinConfidence"
           },
@@ -5226,7 +5233,8 @@
                           "found",
                           "not_found",
                           "conflict",
-                          "catch_all"
+                          "catch_all",
+                          "provider_timeout"
                         ],
                         "type": "string"
                       }
@@ -5358,12 +5366,13 @@
             "type": "string"
           },
           "status": {
-            "description": "Only `found` delivers (and bills). `conflict`, `catch_all` and `not_found` bill 0; the answer's `reason_code` says why (zero_hits, person_mismatch, no_match, sources_disagree, below_min_confidence, compliance_blocked, provider_error, …).\n",
+            "description": "Only `found` delivers (and bills). `conflict`, `catch_all`, `provider_timeout` and `not_found` bill 0; the answer's `reason_code` says why (zero_hits, person_mismatch, no_match, sources_disagree, below_min_confidence, compliance_blocked, provider_error, provider_timeout, …). `provider_timeout` means every vendor attempt timed out — not a miss; retry with a larger `max_wait_ms`.\n",
             "enum": [
               "found",
               "not_found",
               "conflict",
-              "catch_all"
+              "catch_all",
+              "provider_timeout"
             ],
             "type": "string"
           }
@@ -5932,7 +5941,7 @@
             "type": "string"
           },
           "evidence": {
-            "description": "Present when a writeable name was withheld below the confidence floor.",
+            "description": "Present on a conflict, or when a name was withheld below the confidence floor. A withheld name is null in every candidate.",
             "nullable": true,
             "properties": {
               "candidates": {
@@ -6311,7 +6320,7 @@
             "type": "array"
           },
           "routing": {
-            "description": "`path` picks the router mode (speed = cheapest/fastest; balance = best single number, default; accuracy = agreement required; coverage = several numbers). `only` / `ignore` filter the vendor pool (an unknown provider is `400 unknown_provider`). `order` is ignored — the planner orders vendors per request.\n",
+            "description": "`path` picks the router mode (speed = cheapest/fastest; balance = best single number, default; accuracy = independent confirmation for high, else withhold; coverage = several numbers). `only` / `ignore` filter the vendor pool (an unknown provider is `400 unknown_provider`). `order` is ignored — the planner orders vendors per request.\n",
             "properties": {
               "ignore": {
                 "items": {
@@ -6396,7 +6405,7 @@
                 "$ref": "#/components/schemas/PhoneEntry"
               }
             ],
-            "description": "Best number honoring the request filter; null on a miss.",
+            "description": "Best number honoring the request filter; null on a miss or when the answer is below the path / `min_confidence` floor.\n",
             "nullable": true
           },
           "flags": {
@@ -6427,7 +6436,7 @@
             "nullable": true
           },
           "phones": {
-            "description": "Matching numbers, deduped by E.164, ranked safe-to-write first, then mobile, then confidence, then vendor order; capped at `max_results`. Invalid (libphonenumber), junk (repeated / sequential digits, NANP 555-01xx), not-direct-dial and switchboard numbers are dropped.\n",
+            "description": "Matching numbers, deduped by E.164, ranked safe-to-write first, then mobile, then confidence, then vendor order; capped at `max_results`. Invalid (libphonenumber), junk (repeated / sequential digits, NANP 555-01xx), not-direct-dial and switchboard numbers are dropped. Numbers below the path / `min_confidence` floor are omitted; a below-floor withhold leaves `phones[]` empty.\n",
             "items": {
               "$ref": "#/components/schemas/PhoneEntry"
             },
@@ -6944,7 +6953,7 @@
             "type": "string"
           },
           "confidence": {
-            "description": "Per-number trust. Vendor primary = high, other vendor numbers = medium, independent multi-source agreement = high; a country or line-type contradiction lowers it one level.\n",
+            "description": "Per-number trust. A single source is medium. High requires independent confirmation: two or more uncorrelated sources on the same number, plus an identity match, and a verified line type (US/Canada `fixed_line_or_mobile` without a carrier lookup stays medium and is flagged `line_type_unverified`). A country or line-type contradiction lowers it one level. Correlated vendors count as one source. The answer-layer confidence is this value; a verification-safe hop is not promoted to high.\n",
             "enum": [
               "high",
               "medium",
@@ -6977,7 +6986,7 @@
             "type": "string"
           },
           "flags": {
-            "description": "Verification flags. `country_mismatch`: the number's calling code differs from the person's (or company's) known location. `email_country_mismatch`: only the email ccTLD disagrees (informational). `line_type_mismatch`: the vendor said mobile, the numbering plan says otherwise. Toll-free / premium / shared-cost / pager numbers and the company switchboard are never returned as a person's number (dropped; see `numbers_dropped`).\n",
+            "description": "Verification flags. `country_mismatch`: the number's calling code differs from the person's (or company's) known location. `email_country_mismatch`: only the email ccTLD disagrees (informational). `line_type_mismatch`: the vendor said mobile, the numbering plan says otherwise. `line_type_unverified`: US/Canada number whose numbering plan cannot tell mobile from landline (no carrier lookup). Toll-free / premium / shared-cost / pager numbers and the company switchboard are never returned as a person's number (dropped; see `numbers_dropped`). `type` still follows the vendor label when the plan is ambiguous — this flag does not rewrite `type`, so `phone_types` filters keep working. `multi_source` is independent sources agreeing, not two hops from correlated vendors.\n",
             "items": {
               "enum": [
                 "toll_free",
@@ -6986,6 +6995,7 @@
                 "pager",
                 "voip",
                 "line_type_mismatch",
+                "line_type_unverified",
                 "country_mismatch",
                 "email_country_mismatch",
                 "company_switchboard",
@@ -8516,6 +8526,7 @@
             "items": {
               "properties": {
                 "credits": {
+                  "description": "Internal vendor-spend estimate for this hop (COGS telemetry). Not the caller bill — that is `usage.credits.spent`.\n",
                   "minimum": 0,
                   "type": "number"
                 },
@@ -8709,6 +8720,22 @@
         "description": "`Authorization: Bearer <ROUTER_API_KEY>` only. Bare keys are 401 malformed.\nSalesforce Named Credential Custom auth must emit this via Custom Headers\n(`docs/salesforce-named-cred.md`). Auth Parameters alone do not leave Salesforce.\n",
         "scheme": "bearer",
         "type": "http"
+      },
+      "oauth2": {
+        "description": "OAuth 2.0 sign-in for connectors (`docs/mcp-oauth-design.md` §14).\nAdditive: no operation lists it yet, and API keys (`bearer`) are\nunchanged. Access tokens are for the `https://api.kingminos.com/v1`\naudience and are sent as `Authorization: Bearer <token>`.\n",
+        "flows": {
+          "authorizationCode": {
+            "authorizationUrl": "https://api.kingminos.com/authorize",
+            "refreshUrl": "https://api.kingminos.com/oauth/token",
+            "scopes": {
+              "billing:read": "Read the workspace balance and usage.",
+              "capability:*": "Run lookups (every capability POST and reading their runs).",
+              "offline_access": "Stay signed in with a refresh token."
+            },
+            "tokenUrl": "https://api.kingminos.com/oauth/token"
+          }
+        },
+        "type": "oauth2"
       }
     }
   },
@@ -8771,7 +8798,7 @@
     },
     "/v1/account": {
       "get": {
-        "description": "Session cookie or the current workspace token. Returns the user, the current workspace credit balance, and subscription status. Status `none` is not active. No Stripe call. The person is not the meter. `free_credits` says whether this workspace earns free credits (welcome, onboarding, daily 10): `{ eligible, reason, message }`, reason one of `eligible`, `personal_email`, `disposable_email`, `domain_already_used`, `email_unverified`, `under_review`. Free credits need a verified work email and go to the first workspace on a company domain only; anyone can still buy credits. A 402 `out_of_credits` carries the same object in `details.free_credits` when the workspace is not eligible.\n",
+        "description": "Session cookie or the current workspace token. Returns the user, the current workspace credit balance, and subscription status. Status `none` is not active. No Stripe call. The person is not the meter. `free_credits` says whether this workspace earns free credits (welcome, onboarding, daily 10): `{ eligible, reason, message }`, reason one of `eligible`, `personal_email`, `disposable_email`, `domain_already_used`, `email_unverified`, `under_review`. Free credits need a verified work email and go to the first workspace on a company domain only (subdomains count as the same company); anyone can still buy credits. A 402 `out_of_credits` carries the same object in `details.free_credits` when the workspace is not eligible.\n",
         "operationId": "getAccount",
         "responses": {
           "200": {
@@ -9779,7 +9806,7 @@
     },
     "/v1/auth/login": {
       "post": {
-        "description": "Emails a one-time code through SendGrid from the verified OutboundSync sender. Does not create the person until verify. Does not set a session and does not mint an API Bearer. Production fails closed when the SendGrid key is missing or the send is not accepted. A successful send sets `sent` / `code_sent` / `status: sent` in addition to `code_delivery: email`. Development / localhost may skip send when the key is unset (`code_delivery: not_wired`). Invites are not emailed.\n",
+        "description": "Emails a one-time code through SendGrid from the verified OutboundSync sender. Does not create the person until verify. Does not set a session and does not mint an API Bearer. Production fails closed when the SendGrid key is missing or the send is not accepted. A successful send sets `sent` / `code_sent` / `status: sent` in addition to `code_delivery: email`, and sets the `km_login` cookie `/v1/auth/verify` reads. Development / localhost may skip send when the key is unset (`code_delivery: not_wired`). Invites are not emailed.\n",
         "operationId": "startLogin",
         "requestBody": {
           "content": {
@@ -9859,7 +9886,7 @@
             "description": "Invalid email"
           },
           "429": {
-            "description": "Rate limited or email locked out after failed guesses"
+            "description": "Rate limited, or too many sign-in emails (`login_send_limited`)"
           },
           "502": {
             "description": "SendGrid did not accept the send"
@@ -9915,7 +9942,7 @@
     },
     "/v1/auth/verify": {
       "post": {
-        "description": "Accepts the emailed one-time code, then creates the KingMinos person and their first workspace. Wrong or expired codes return 401 and are stored as failures (hash of the code is never stored on the attempt). After five failures in fifteen minutes the code is dead and the email is locked out (`429 login_locked`). Localhost / development may establish an httpOnly session without a code. Production refuses the bypass and does not pretend a code was sent. Session cookie is HttpOnly, SameSite=Lax, Secure except localhost. `app.kingminos.com` and `api.kingminos.com` are same-site (eTLD+1); credentialed fetch still needs CORS on the app origin, never `*`.\n",
+        "description": "Accepts the emailed one-time code, then creates the KingMinos person and their first workspace. Wrong or expired codes return 401 and are stored as failures (hash of the code is never stored on the attempt). Each code allows five tries, then it is dead and the person requests a new one. At most three of the five may come from a browser that did not request the code (send-code sets a short-lived `km_login` cookie), so a stranger's wrong guesses do not lock anyone out. The cookie is optional: a code works from any device. Localhost / development may establish an httpOnly session without a code. Production refuses the bypass and does not pretend a code was sent. Session cookie is HttpOnly, SameSite=Lax, Secure except localhost. `app.kingminos.com` and `api.kingminos.com` are same-site (eTLD+1); credentialed fetch still needs CORS on the app origin, never `*`.\n",
         "operationId": "verifyLogin",
         "requestBody": {
           "content": {
@@ -9949,7 +9976,7 @@
             "description": "Production bypass refused"
           },
           "429": {
-            "description": "Rate limited or email locked out after failed guesses"
+            "description": "Rate limited"
           }
         },
         "summary": "Complete passwordless login"
@@ -10329,7 +10356,7 @@
     },
     "/v1/billing": {
       "get": {
-        "description": "Session cookie or the current workspace token. Returns card/PAYG status plus the KingMinos subscription pointer. Also lists the four self-serve monthly plans (Starter $99 / 1,200, Growth $249 / 3,300, Pro $499 / 7,500, Scale $999 / 16,500; lookup keys `kingminos_sub_<tier>_monthly_v2`) and `custom` with `self_serve: false` (contact sales; no Stripe price). There is no unauthenticated public pricing endpoint. Checkout is `POST /v1/billing/subscribe`.\n",
+        "description": "Session cookie, or a workspace key with the `billing:read` scope. Returns card/PAYG status plus the KingMinos subscription pointer. Also lists the four self-serve monthly plans (Starter $99 / 1,200, Growth $249 / 3,300, Pro $499 / 7,500, Scale $999 / 16,500; lookup keys `kingminos_sub_<tier>_monthly_v2`) and `custom` with `self_serve: false` (contact sales; no Stripe price). There is no unauthenticated public pricing endpoint. Checkout is `POST /v1/billing/subscribe`.\n",
         "operationId": "getBilling",
         "responses": {
           "200": {
@@ -10337,6 +10364,16 @@
           },
           "401": {
             "description": "Not signed in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "billing_scope_required (`details.required_scope` is `billing:read`)"
           }
         },
         "summary": "Workspace billing status and self-serve plans"
@@ -10805,7 +10842,7 @@
     },
     "/v1/company/hierarchy": {
       "post": {
-        "description": "One decision: who owns this company, and who sits under it?\nPaths: `speed` = public registry data only (0 credits).\n`balance` (default; legacy `auto`) and `accuracy` add a\ncorporate-hierarchy data-provider lookup (1 credit on a full match).\n`coverage` is\n`400 invalid_routing`. Outcomes: `subsidiary` | `ultimate_parent` |\n`no_decision`. Never “standalone”. You are only charged when a\nparent answer is delivered; a miss, timeout, or error bills 0.\n`min_confidence` is not part of this request: it is still accepted for\ncompatibility and validated (a value other than `high` | `medium` |\n`low` is `400 validation_failed`), but it has no effect.\n\nNot in `openapi.es.yaml`.\n",
+        "description": "One decision: who owns this company, and who sits under it?\nPaths: `speed` = public registry data only (0 credits).\n`balance` (default; legacy `auto`) and `accuracy` add a\ncorporate-hierarchy data-provider lookup (1 credit on a full match).\n`coverage` is\n`400 invalid_routing`. Outcomes: `subsidiary` | `ultimate_parent` |\n`no_decision`. Never “standalone”. You are only charged when a\nparent answer is delivered; a miss, timeout, or error bills 0. A\nmatched company with no family (`no_hierarchy_data`) also bills 0 and\nreturns no name or identifiers.\n`min_confidence` is not part of this request: it is still accepted for\ncompatibility and validated (a value other than `high` | `medium` |\n`low` is `400 validation_failed`), but it has no effect.\n\nNot in `openapi.es.yaml`.\n",
         "operationId": "companyHierarchy",
         "parameters": [
           {
@@ -11195,7 +11232,7 @@
     },
     "/v1/company/x-account": {
       "post": {
-        "description": "One decision: the company's own X account URL, or null.\nSubject is domain / website / email **or name** (`400 missing_subject`\nwhen all four are blank). Name-only is allowed — it is not\n`name_only_unsupported`. Name→domain runs on accuracy / coverage\nonly. The Worker never GETs linkedin.com / x.com / other social\nhosts; a homepage redirect onto those hosts is read from\n`Location` only. `speed` cap 1. `balance` (default) cap 2.\n`accuracy` / `coverage` caps 3 / 4. Unmapped providers never\ncontribute an X URL. Confidence is the only write signal — the\nresponse has no `safe_to_write`. High includes a unique first-party\nhandle at placement 1–4 (JSON-LD, follow widget, site chrome,\ntwitter:site). Default floors: speed and coverage\naccept `low` and up; balance accepts `medium` and up; accuracy\naccepts `high` only. Optional `min_confidence` (`high` | `medium` |\n`low`) overrides the path floor. Below the floor the field is blank\n(`es_decision=miss`) with the withheld confidence,\n`evidence.candidates`, and `next_steps.verify_x_account`. Outcome\nprices (independent of LinkedIn): speed 1 / balance 1.3 /\naccuracy 1.6 / coverage 1.7. Only a delivered floor-passing hit\nbills the path price. Below-floor withholds and true misses bill\n0. BYOK on a delivered hit is 0.1. Hard 10 s server\nbudget. Output `result.x_url` is `https://x.com/{handle}`\n(lowercase, no `@`) or null. Never emit twitter.com. Not in\n`openapi.es.yaml`.\n",
+        "description": "One decision: the company's own X account URL, or null.\nSubject is domain / website / email **or name** (`400 missing_subject`\nwhen all four are blank). Name-only is allowed — it is not\n`name_only_unsupported`. Name→domain runs on accuracy / coverage\nonly. The Worker never GETs linkedin.com / x.com / other social\nhosts; a homepage redirect onto those hosts is read from\n`Location` only. `speed` cap 1. `balance` (default) cap 2.\n`accuracy` / `coverage` caps 3 / 4. Unmapped providers never\ncontribute an X URL. Confidence is the only write signal — the\nresponse has no `safe_to_write`. High includes a unique first-party\nhandle at placement 1–4 (JSON-LD, follow widget, site chrome,\ntwitter:site). Default floors: speed and coverage\naccept `low` and up; balance accepts `medium` and up; accuracy\naccepts `high` only. Optional `min_confidence` (`high` | `medium` |\n`low`) overrides the path floor. Below the floor the field is blank\n(`es_decision=miss`) with the withheld confidence and\n`next_steps.verify_x_account`; the handle is not returned anywhere\nin the body. Outcome\nprices (independent of LinkedIn): speed 1 / balance 1.3 /\naccuracy 1.6 / coverage 1.7. Only a delivered floor-passing hit\nbills the path price. Below-floor withholds and true misses bill\n0. BYOK on a delivered hit is 0.1. Hard 10 s server\nbudget. Output `result.x_url` is `https://x.com/{handle}`\n(lowercase, no `@`) or null. Never emit twitter.com. Not in\n`openapi.es.yaml`.\n",
         "operationId": "companyXAccount",
         "parameters": [
           {
@@ -11573,7 +11610,7 @@
     },
     "/v1/email/verify": {
       "post": {
-        "description": "For list hygiene before a send. `email` is the only input. The\nanswer is `result.status`: `valid` | `invalid` | `catch_all` |\n`unknown`.\n\nLocal checks run first and are free: a malformed address, a\nreserved domain, a domain that does not exist, or a domain with no\nmail host is `invalid` (`source: local`, 0 credits). Then vendor\nemail validation (`source: vendor`). Paths (`routing.path`, omit =\n`balance`):\n- `speed` — one vendor check (a second only when the first did not\n  answer). Floor low. 0.5 credits on a delivered answer.\n- `balance` — a second opinion when the first check is\n  inconclusive. Floor medium. 1 credit.\n- `accuracy` — two independent checks; delivers only when both\n  agree. Floor high. 1.5 credits.\n- `coverage` — two independent checks; delivers a single\n  conclusive check too. Floor low. 1.5 credits.\n\nTwo agreeing checks are `high` confidence, one is `medium`.\nConflicting checks are `unknown` with `vendor_disagreement`\n(confidence `low`). `catch_all` means the domain accepts every\naddress, so a \"valid\" there cannot be proven; it is withheld and\nbills 0. The path floor or `min_confidence` withholds a below-floor\nstatus as `unknown` (`below_min_confidence`, 0 credits). Flags\n(`role_based`, `free_mailbox`, `disposable`, `relay`,\n`security_gateway`) describe the mailbox and never change the\nstatus. Outcome-priced: only a delivered vendor `valid` / `invalid`\nbills the path price, once (a flat 0.1 credit when it comes from your\nown key, BYOK; you pay your vendor directly); `catch_all`, `unknown`, a\nlocal `invalid`, a withheld answer, and a timeout bill 0. Vendor checks\nstop at 8 s (speed / balance) or 10 s (accuracy / coverage) from\nrequest start. `dry_run: true` is offline (no DNS or vendor\ncheck). Not cached. A suppressed `email` is `451\nsubject_suppressed` (0 credits). API tenants only — not in\n`openapi.es.yaml`, no Contact/Lead stamping.\n",
+        "description": "For list hygiene before a send. `email` is the only input. The\nanswer is `result.status`: `valid` | `invalid` | `catch_all` |\n`unknown`.\n\nLocal checks run first and are free: a malformed address, a\nreserved domain, a domain that does not exist, or a domain with no\nmail host is `invalid` (`source: local`, 0 credits). Then vendor\nemail validation (`source: vendor`). Paths (`routing.path`, omit =\n`balance`):\n- `speed` — one vendor check (a second only when the first did not\n  answer). Floor low. 0.5 credits on a delivered answer.\n- `balance` — a second opinion when the first check is\n  inconclusive. Floor medium. 1 credit.\n- `accuracy` — two independent checks; delivers only when both\n  agree. Floor high. 1.5 credits.\n- `coverage` — two independent checks; delivers a single\n  conclusive check too. Floor low. 1.5 credits.\n\nTwo agreeing checks are `high` confidence, one is `medium`.\nConflicting checks are `unknown` with `vendor_disagreement`\n(confidence `low`). `catch_all` means the domain accepts every\naddress, so a \"valid\" there cannot be proven; it is withheld and\nbills 0. The path floor or `min_confidence` withholds a below-floor\nstatus as `unknown` (`below_min_confidence`, 0 credits;\n`candidates[]` then omits `verdict`). Flags\n(`role_based`, `free_mailbox`, `disposable`, `relay`,\n`security_gateway`) describe the mailbox and never change the\nstatus. Outcome-priced: only a delivered vendor `valid` / `invalid`\nbills the path price, once (a flat 0.1 credit when it comes from your\nown key, BYOK; you pay your vendor directly); `catch_all`, `unknown`, a\nlocal `invalid`, a withheld answer, and a timeout bill 0. Vendor checks\nstop at 8 s (speed / balance) or 10 s (accuracy / coverage) from\nrequest start. `dry_run: true` is offline (no DNS or vendor\ncheck). Not cached. A suppressed `email` is `451\nsubject_suppressed` (0 credits). API tenants only — not in\n`openapi.es.yaml`, no Contact/Lead stamping.\n",
         "operationId": "emailVerify",
         "parameters": [
           {
@@ -12045,7 +12082,7 @@
     },
     "/v1/person/email": {
       "post": {
-        "description": "For outbound sequencing and CRM email fill. Send `first_name` +\n`last_name` + `company_domain`, and/or `linkedin_url` (fields top\nlevel or under `person`). A name without a domain is `400` — no\nguessed patterns.\n\nOnly verified addresses are delivered. Paths (`routing.path`, omit =\n`balance`):\n- `speed` — fastest. Floor low. 2 credits on a delivered email.\n- `balance` — a found address is independently checked. Floor\n  medium. 2.5 credits.\n- `accuracy` — two sources plus an independent check when they\n  disagree on whether the address exists. Floor high. 3.5 credits.\n- `coverage` — highest fill; uses `linkedin_url` when sent. Two\n  different addresses are cross-checked: when exactly one passes\n  an independent mailbox check and the other fails, the passing\n  one is delivered at `low` (`conflict_settled_by_check`). Floor\n  low. 5 credits.\n\nConfidence: two independent sources agreeing on the address (two\nfinders, or a finder plus a `valid` independent check) is `high`;\none is `medium`. Two different addresses is `conflict` (coverage\ncross-checks them first). A domain\nthat accepts every address is `catch_all` (withheld). An `invalid`\nindependent check is no answer (`sources_disagree`). A vendor person\nwhose name conflicts with the request, an address on another\ncompany's domain, or a personal mailbox is dropped. All of these bill 0 and return no\naddress. The path floor or `min_confidence` withholds a below-floor\nanswer (`below_min_confidence`, 0 credits). Outcome-priced: only a\ndelivered email bills the path price, once (a flat 0.1 credit when it\ncomes from your own key, BYOK; you pay your vendor directly). Finder checks stop at\n8 s (speed / balance) or 10 s (accuracy / coverage) from request\nstart. A suppressed `linkedin_url` is `451 subject_suppressed`\nbefore any lookup; a found address on the suppression list is\nwithheld (`reason_code` `compliance_blocked`, 0 credits). 30-day\nhits-only cache (replay 0 credits, `usage.cached: true`;\n`skip_cache` / `X-Router-Cache: bypass` skip the read only).\n`DELETE /v1/subjects/{subject_key}` purges cached answers by the\nfound email or the LinkedIn slug. API tenants only — not in\n`openapi.es.yaml`, no Contact/Lead stamping.\n",
+        "description": "For outbound sequencing and CRM email fill. Send `first_name` +\n`last_name` + `company_domain`, and/or `linkedin_url` (fields top\nlevel or under `person`). A name without a domain is `400` — no\nguessed patterns.\n\nOnly verified addresses are delivered. Paths (`routing.path`, omit =\n`balance`):\n- `speed` — fastest. Floor low. 2 credits on a delivered email.\n- `balance` — a found address is independently checked. Floor\n  medium. 2.5 credits.\n- `accuracy` — two sources plus an independent check when they\n  disagree on whether the address exists. Floor high. 3.5 credits.\n- `coverage` — highest fill; uses `linkedin_url` when sent. Two\n  different addresses are cross-checked: when exactly one passes\n  an independent mailbox check and the other fails, the passing\n  one is delivered at `low` (`conflict_settled_by_check`). Floor\n  low. 5 credits.\n\nConfidence: two independent sources agreeing on the address (two\nfinders, or a finder plus a `valid` independent check) is `high`;\none is `medium`. Two different addresses is `conflict` (coverage\ncross-checks them first). A domain\nthat accepts every address is `catch_all` (withheld). An `invalid`\nindependent check is no answer (`sources_disagree`). A vendor person\nwhose name conflicts with the request, an address on another\ncompany's domain, or a personal mailbox is dropped. All of these bill 0 and return no\naddress. The path floor or `min_confidence` withholds a below-floor\nanswer (`below_min_confidence`, 0 credits). Outcome-priced: only a\ndelivered email bills the path price, once (a flat 0.1 credit when it\ncomes from your own key, BYOK; you pay your vendor directly). Finder\nchecks stop at 12 s (speed / balance) or 15 s (accuracy / coverage)\nfrom after pre-call D1 unless `max_wait_ms` changes that window\n(integer, 5000 through 30000; out of range is 400, not clamped). When\nevery vendor attempt times out the answer is `provider_timeout`\n(not `not_found`); retry with a larger `max_wait_ms`. A timeout\nbills 0. A suppressed `linkedin_url` is `451 subject_suppressed`\nbefore any lookup; a found address on the suppression list is\nwithheld (`reason_code` `compliance_blocked`, 0 credits). 30-day\nhits-only cache (replay 0 credits, `usage.cached: true`;\n`skip_cache` / `X-Router-Cache: bypass` skip the read only).\n`DELETE /v1/subjects/{subject_key}` purges cached answers by the\nfound email or the LinkedIn slug. API tenants only — not in\n`openapi.es.yaml`, no Contact/Lead stamping.\n",
         "operationId": "personEmail",
         "parameters": [
           {
@@ -12114,7 +12151,7 @@
             "description": "Decision envelope (provider errors stay 200)"
           },
           "400": {
-            "description": "validation_failed (insufficient_input | invalid_linkedin_url | invalid_domain | min_confidence) | invalid_routing | unknown_provider | invalid_compliance | invalid_explain"
+            "description": "validation_failed (insufficient_input | invalid_linkedin_url | invalid_domain | min_confidence | max_wait_ms_out_of_range) | invalid_routing | unknown_provider | invalid_compliance | invalid_explain"
           },
           "401": {
             "content": {
@@ -12207,7 +12244,7 @@
     },
     "/v1/person/language": {
       "post": {
-        "description": "For sales and marketing outbound and advertising. Input is an `email` or a\n`linkedin_url` (one is required); `first_name` / `last_name` are used only to\nreject a profile that belongs to someone else (`person_mismatch`) — a name\nnever infers a language.\n\nAnswer: `english` is `yes` (English evidence at medium or high), `likely`\n(only low English evidence), `unconfirmed` (other languages found, no English —\nnever \"no\"), or `unknown` (nothing detected; `detected=false`).\n`recommended_language` is the language to engage in — English whenever\n`english=yes`, otherwise the strongest other language. `local_language` is the\nstrongest non-English language (localized sequences / ads). Both are set only\nat medium or high confidence; low guesses stay in `languages`.\nConfidence is a 0–1 heuristic score with a `high` / `medium` / `low` level,\nnot a calibrated probability.\n\nEvidence, strongest first: language the person wrote in their profile, listed\nlanguages, LinkedIn locale settings, location country, then support-only\ncallouts (company languages, work-email country domain). Profile lookups by\nLinkedIn URL and by email, capped per path; a miss bills 0. `routing.path`: speed (cap 1; one profile read + a language judge) | balance (default, cap 3) | accuracy (cap 4); `coverage` is `400 invalid_routing`. Business-English tune: a profile located in IN, SG, PH, PK, MY, CA, ZA or HK gets its English location row at medium. Profile text is\nread from what those hops return — no extra spend. Under `compliance.soc2`,\nonly SOC 2-eligible sources run.\n\n`decision.outcome` `hit` iff `recommended_language` is set; low-only evidence\n→ `no_decision` / `ambiguous` (`es_decision=ambiguous`); a vendor answered\nwith nothing → `zero_hits` (`miss`); no vendor answered → `provider_error`\n(`error`) or the skip reason (`compliance_blocked` / `status_down` /\n`max_credits_reached` / `not_configured` → `noop`). Each returned profile is\nchecked on its own; one that belongs to someone else is dropped, and\n`person_mismatch` (`person: null`) means none survived. Conflict\nkeeps the best-guess recommendation at low confidence. Optional\n`min_confidence` overrides the path floor; below-floor blanks\nheadline fields (`recommended_*`, `local_*`, `english=unknown`)\nand keeps candidates in `languages`. You are only charged when a\nrecommendation is delivered; a miss, ambiguous, below-floor\nwithhold, timeout, or error bills 0.\n30-day D1 cache: a repeat call replays with `usage.cached: true` at 0 credits;\n`skip_cache`, `X-Router-Cache: bypass`, or `Cache-Control: no-cache` skip the read\n(the fresh answer is still written).\n`DELETE /v1/subjects/{subject_key}` purges cached answers.\n",
+        "description": "For sales and marketing outbound and advertising. Input is an `email` or a\n`linkedin_url` (one is required); `first_name` / `last_name` are used only to\nreject a profile that belongs to someone else (`person_mismatch`) — a name\nnever infers a language.\n\nAnswer: `english` is `yes` (English evidence at medium or high), `likely`\n(only low English evidence), `unconfirmed` (other languages found, no English —\nnever \"no\"), or `unknown` (nothing detected; `detected=false`).\n`recommended_language` is the language to engage in — English whenever\n`english=yes`, otherwise the strongest other language. `local_language` is the\nstrongest non-English language (localized sequences / ads). Both are set only\nat medium or high confidence; low guesses stay in `languages`.\nConfidence is a 0–1 heuristic score with a `high` / `medium` / `low` level,\nnot a calibrated probability.\n\nEvidence, strongest first: language the person wrote in their profile, listed\nlanguages, LinkedIn locale settings, location country, then support-only\ncallouts (company languages, work-email country domain). Profile lookups by\nLinkedIn URL and by email, capped per path; a miss bills 0. `routing.path`: speed (cap 1; one profile read + a language judge) | balance (default, cap 3) | accuracy (cap 4); `coverage` is `400 invalid_routing`. Business-English tune: a profile located in IN, SG, PH, PK, MY, CA, ZA or HK gets its English location row at medium. Profile text is\nread from what those hops return — no extra spend. Under `compliance.soc2`,\nonly SOC 2-eligible sources run.\n\n`decision.outcome` `hit` iff `recommended_language` is set; low-only evidence\n→ `no_decision` / `ambiguous` (`es_decision=ambiguous`); a vendor answered\nwith nothing → `zero_hits` (`miss`); no vendor answered → `provider_error`\n(`error`) or the skip reason (`compliance_blocked` / `status_down` /\n`max_credits_reached` / `not_configured` → `noop`). Each returned profile is\nchecked on its own; one that belongs to someone else is dropped, and\n`person_mismatch` (`person: null`) means none survived. Conflict\nkeeps the best-guess recommendation at low confidence. Optional\n`min_confidence` overrides the path floor; below-floor blanks\nheadline fields (`recommended_*`, `local_*`, `english=unknown`)\nand empties `languages`. You are only charged when a\nrecommendation is delivered; a miss, ambiguous, below-floor\nwithhold, timeout, or error bills 0.\n30-day D1 cache: a repeat call replays with `usage.cached: true` at 0 credits;\n`skip_cache`, `X-Router-Cache: bypass`, or `Cache-Control: no-cache` skip the read\n(the fresh answer is still written).\n`DELETE /v1/subjects/{subject_key}` purges cached answers.\n",
         "operationId": "personLanguage",
         "parameters": [
           {
@@ -12371,7 +12408,7 @@
     },
     "/v1/person/name": {
       "post": {
-        "description": "For CRM name stamps and personalization. Input is an `email` or a\n`linkedin_url` (one is required); `phone` / `x_handle` are accepted\nbut never looked up (`unsupported_input`, 0 credits).\n\nSalutations, titles, honorifics, suffixes, pronouns, emoji and URLs\nare stripped deterministically (`cleanPersonName`) on every vendor\ncandidate — zero spend. The judge classifies only an\nambiguous multi-token split (≥2 kept words with no last name, or\n≥3 words), on balance and above, with ≥1.5 s remaining: it fills a\nnull side at ≥0.7 and overrides the deterministic split only at\n≥0.85. A judge failure never fails the hop.\n\nPaths (`routing.path`, omit = `balance`; `value` / `fast` /\n`name_only` → speed, `auto` → balance):\n- `speed` — fastest; never `high`. 1 credit on a hit.\n- `balance` — more sources and checks; never `high`. 2 credits on\n  a hit.\n- `accuracy` — the judge on ambiguous splits; `high` requires\n  independent confirmation (two agreeing vendors alone stay below\n  `high` and are withheld at the default high floor, billing 0);\n  a disagreement is `conflict` (bills 0, flags `conflicting_names`).\n  3 credits on a hit.\n- `coverage` — highest fill. 5 credits on a hit.\n\nOutcome-priced: a hit bills the path price once on the deciding\nattempt; a miss, a conflict, a below-floor withhold and a timeout bill\n0. When the answer comes from your own key (BYOK) a delivered hit bills\na flat 0.1 credit instead of the path price; you pay your vendor\ndirectly. An email local-part split is a last resort only (`parsed_only`, low\nconfidence, flagged `email_local_parse`); a role address (`admin@`,\n`info@`, …) is never a person (`role_address`, 0 credits). `matched_on`\nsays which request identifier(s) the name came from. Write signal is\n`answer.confidence` only (no `safe_to_write` fields). Default floors:\nspeed/coverage low, balance medium, accuracy high; optional\n`min_confidence` overrides. Below-floor blanks the name fields and keeps\ncandidates in `result.evidence`. 30-day D1 cache keyed on path +\n`min_confidence` + `routing.only` / `ignore` (replay 0 credits;\n`skip_cache`,\n`X-Router-Cache: bypass`, `Cache-Control: no-cache` skip the read).\n`DELETE /v1/subjects/{subject_key}` purges cached answers. A\nsuppressed `email` / `linkedin_url` is `451 subject_suppressed` at 0\ncredits before any cache, hop, run, or hold.\n\nOptional `last_name_fallback` (recommended `\"Unknown\"` for a direct\nSalesforce import) fills `result.last_name` when none was found,\nflags `last_name_placeholder`, and never changes outcome or credits.\nIt is decided per call and is not in the cache key. Opt-in\n`output.salesforce_safe` adds `result.salesforce` (FirstName ≤ 40,\nLastName ≤ 80 UTF-16 units) without changing the canonical name\nfields. API tenants only — not in `openapi.es.yaml`, no Contact/Lead\nstamping.\n\nSend `email` and `linkedin_url` together when you have both. A\nworkspace ZoomInfo key (`PUT /v1/credentials/zoominfo`) improves\nfill, and `accuracy` reaches `high` mostly with it.\n`first_name_confidence` / `last_name_confidence` are optional; fall\nback to `answer.confidence`. A miss, a below-floor withhold, or a\nname with `quality_flags` is never a dead end: `next_steps` names\nthe next endpoint (`/v1/person/b2b-social` when no `linkedin_url`\nwas sent; one `person.name` retry on `balance` after `speed`),\nthe `inputs` to pass, and `est_credits` from the path price.\nEvery response also carries `options[]` (all four paths plus related\nendpoints, with path prices) and `agent_guidance`: present those\nchoices to the user and wait — do not pick a cheaper default unless\nthey asked.\nEvaluation numbers and edge cases\n(first-name-only, surname change, truncated, role address):\nhttps://kingminos.com/docs/api/person-name/.\n",
+        "description": "For CRM name stamps and personalization. Input is an `email` or a\n`linkedin_url` (one is required); `phone` / `x_handle` are accepted\nbut never looked up (`unsupported_input`, 0 credits).\n\nSalutations, titles, honorifics, suffixes, pronouns, emoji and URLs\nare stripped deterministically (`cleanPersonName`) on every vendor\ncandidate — zero spend. The judge classifies only an\nambiguous multi-token split (≥2 kept words with no last name, or\n≥3 words), on balance and above, with ≥1.5 s remaining: it fills a\nnull side at ≥0.7 and overrides the deterministic split only at\n≥0.85. A judge failure never fails the hop.\n\nPaths (`routing.path`, omit = `balance`; `value` / `fast` /\n`name_only` → speed, `auto` → balance):\n- `speed` — fastest; never `high`. 1 credit on a hit.\n- `balance` — more sources and checks; never `high`. 2 credits on\n  a hit.\n- `accuracy` — the judge on ambiguous splits; `high` requires\n  independent confirmation (two agreeing vendors alone stay below\n  `high` and are withheld at the default high floor, billing 0);\n  a disagreement is `conflict` (bills 0, flags `conflicting_names`).\n  3 credits on a hit.\n- `coverage` — highest fill. 5 credits on a hit.\n\nOutcome-priced: a hit bills the path price once on the deciding\nattempt; a miss, a conflict, a below-floor withhold and a timeout bill\n0. When the answer comes from your own key (BYOK) a delivered hit bills\na flat 0.1 credit instead of the path price; you pay your vendor\ndirectly. An email local-part split is a last resort only (`parsed_only`, low\nconfidence, flagged `email_local_parse`); a role address (`admin@`,\n`info@`, …) is never a person (`role_address`, 0 credits). `matched_on`\nsays which request identifier(s) the name came from. Write signal is\n`answer.confidence` only (no `safe_to_write` fields). Default floors:\nspeed/coverage low, balance medium, accuracy high; optional\n`min_confidence` overrides. Below-floor blanks the name fields;\n`result.evidence.candidates` keeps the provider and confidence with\nnull names. 30-day D1 cache keyed on path +\n`min_confidence` + `routing.only` / `ignore` (replay 0 credits;\n`skip_cache`,\n`X-Router-Cache: bypass`, `Cache-Control: no-cache` skip the read).\n`DELETE /v1/subjects/{subject_key}` purges cached answers. A\nsuppressed `email` / `linkedin_url` is `451 subject_suppressed` at 0\ncredits before any cache, hop, run, or hold.\n\nOptional `last_name_fallback` (recommended `\"Unknown\"` for a direct\nSalesforce import) fills `result.last_name` when none was found,\nflags `last_name_placeholder`, and never changes outcome or credits.\nIt is decided per call and is not in the cache key. Opt-in\n`output.salesforce_safe` adds `result.salesforce` (FirstName ≤ 40,\nLastName ≤ 80 UTF-16 units) without changing the canonical name\nfields. API tenants only — not in `openapi.es.yaml`, no Contact/Lead\nstamping.\n\nSend `email` and `linkedin_url` together when you have both. A\nworkspace ZoomInfo key (`PUT /v1/credentials/zoominfo`) improves\nfill, and `accuracy` reaches `high` mostly with it.\n`first_name_confidence` / `last_name_confidence` are optional; fall\nback to `answer.confidence`. A miss, a below-floor withhold, or a\nname with `quality_flags` is never a dead end: `next_steps` names\nthe next endpoint (`/v1/person/b2b-social` when no `linkedin_url`\nwas sent; one `person.name` retry on `balance` after `speed`),\nthe `inputs` to pass, and `est_credits` from the path price.\nEvery response also carries `options[]` (all four paths plus related\nendpoints, with path prices) and `agent_guidance`: present those\nchoices to the user and wait — do not pick a cheaper default unless\nthey asked.\nEvaluation numbers and edge cases\n(first-name-only, surname change, truncated, role address):\nhttps://kingminos.com/docs/api/person-name/.\n",
         "operationId": "personName",
         "parameters": [
           {
@@ -12541,7 +12578,7 @@
     },
     "/v1/person/phone": {
       "post": {
-        "description": "For outbound dialing and contactability gates. Input is an `email` (the\nSmartlead / Clay primary) or a `linkedin_url` (one is required);\n`first_name` / `last_name` are used only to reject a profile that\nbelongs to someone else (`person_mismatch`) — a name never infers\nanything.\n\n\"A wrong value is\nworse than a missing one\" — numbers without a `+` country code are\ndropped, never guessed. Conflicting numbers return the best guess\nat low confidence with all candidates in `phones[]`.\n\nAgent-managed router, answers in < 10 s. A vendor behind a delivered\nnumber that ran on your own key (BYOK) bills a flat 0.1 credit instead\nof its price. Sources run under a ~8.5 s budget; a source not\nback in time is dropped (bills 0).\n`routing.path` is the product:\n`speed` — fastest sources only, cap 10;\n`balance` (default) — best single number by source, region and\nline type, no waiting for agreement;\n`accuracy` — exactly one number (`conflicting_numbers` caps it at low,\nso the default high floor withholds it and bills 0; verify the candidates);\n`coverage` — up to 5 ranked numbers, each returned\nnumber's vendor bills, cap 58. `consensus` and `do_not_call` are on every\nnumber (consensus gates safety only in accuracy). Only vendors behind\nreturned numbers bill, capped at the path cap (speed 10 / balance and accuracy 38 / coverage 58); a miss bills 0.\n\nOptionality: `phone_types` filters the answer\n(`mobile` | `landline` | `other` | `unknown`; omit = any) and\n`max_results` (1–10, default 3) caps the ranked list. The response\nreturns the typed ranked `phones` (mobile first) plus a `best_phone`\nhonoring the filter. A vendor that can return none of the requested\ntypes is not called: 0 credits,\n`insufficient_input` (`noop`).\n\nOutput format: every phone carries `e164`,\n`formats` (`e164`, `international`, `national`, `digits`,\n`digits_national`), `country_code` and `calling_code`; the optional\n`format` request field (default `e164`) picks which one fills\n`number`. Backward compatible: omit it and `number` stays E.164.\n\nVerification (no extra vendor cost): every number\nis checked with libphonenumber (valid + possible; invalid numbers are\ndropped), typed from the numbering plan where definitive\n(`line_type`), screened for junk (repeated / sequential digits, NANP\n555-01xx), and checked against the person's or company's known\ncountry. Toll-free, premium, shared-cost, pager and company\nswitchboard numbers are not a direct dial and are dropped. Each phone\ncarries `confidence`, `flags` and `sources`; a hit\nwhose only numbers were dropped is a miss and bills 0. No carrier /\nHLR lookup is made — `line_type` is not proof the line is live.\n\n`decision.outcome` `hit` iff a matching number was found; nothing →\n`zero_hits` (`miss`, `result.person` null); conflicting numbers across\nvendors → `conflicting_numbers` flag; no vendor answered →\n`provider_error` (`error`) or the skip reason (`noop`).\n30-day D1 cache keyed on the request filter: a repeat call replays with\n`usage.cached: true` at 0 credits; `skip_cache`,\n`X-Router-Cache: bypass`, or `Cache-Control: no-cache` skip the read\n(the fresh answer is still written). `DELETE /v1/subjects/{subject_key}`\npurges cached answers. API tenants only — not in `openapi.es.yaml`, no\nContact/Lead stamping.\n",
+        "description": "For outbound dialing and contactability gates. Input is an `email` (the\nSmartlead / Clay primary) or a `linkedin_url` (one is required);\n`first_name` / `last_name` are used only to reject a profile that\nbelongs to someone else (`person_mismatch`) — a name never infers\nanything.\n\n\"A wrong value is\nworse than a missing one\" — numbers without a `+` country code are\ndropped, never guessed. Conflicting numbers return the best guess\nat low confidence; when the floor lets that guess through,\n`phones[]` carries the ranked candidates. A below-floor withhold\nblanks `best_phone` and `phones[]` and bills 0.\n\nAgent-managed router, answers in < 10 s. A vendor behind a delivered\nnumber that ran on your own key (BYOK) bills a flat 0.1 credit instead\nof its price. Sources run under a ~8.5 s budget; a source not\nback in time is dropped (bills 0).\n`routing.path` is the product:\n`speed` — fastest sources only, cap 10;\n`balance` (default) — best single number by source, region and\nline type, no waiting for agreement;\n`accuracy` — exactly one number; a below-floor cheaper answer\n(medium from one source or an unverified line type included) still\nruns the confirmation hop. `conflicting_numbers` caps it at low, so the\ndefault high floor withholds it (`best_phone` and `phones[]` blank) and\nbills 0;\n`coverage` — up to 5 ranked numbers, each returned\nnumber's vendor bills, cap 58. `consensus` and `do_not_call` are on every\nnumber (consensus gates safety only in accuracy). Only vendors behind\nreturned numbers bill, capped at the path cap (speed 10 / balance and accuracy 38 / coverage 58); a miss bills 0.\n\nOptionality: `phone_types` filters the answer\n(`mobile` | `landline` | `other` | `unknown`; omit = any) and\n`max_results` (1–10, default 3) caps the ranked list. The response\nreturns the typed ranked `phones` (mobile first) plus a `best_phone`\nhonoring the filter. A vendor that can return none of the requested\ntypes is not called: 0 credits,\n`insufficient_input` (`noop`).\n\nOutput format: every phone carries `e164`,\n`formats` (`e164`, `international`, `national`, `digits`,\n`digits_national`), `country_code` and `calling_code`; the optional\n`format` request field (default `e164`) picks which one fills\n`number`. Backward compatible: omit it and `number` stays E.164.\n\nVerification (no extra vendor cost): every number\nis checked with libphonenumber (valid + possible; invalid numbers are\ndropped), typed from the numbering plan where definitive\n(`line_type`), screened for junk (repeated / sequential digits, NANP\n555-01xx), and checked against the person's or company's known\ncountry. Toll-free, premium, shared-cost, pager and company\nswitchboard numbers are not a direct dial and are dropped. Each phone\ncarries `confidence`, `flags` and `sources`; a hit\nwhose only numbers were dropped is a miss and bills 0. A single\nsource is medium; high needs independent confirmation (two\nuncorrelated sources, an identity match, and a verified line type).\nNANP `fixed_line_or_mobile` is flagged `line_type_unverified` and stays\nmedium until a carrier lookup exists. No carrier / HLR lookup is\nmade — `line_type` is not proof the line is live. `type` is not\nrewritten when the plan is ambiguous.\n\n`decision.outcome` `hit` iff a matching number was found; nothing →\n`zero_hits` (`miss`, `result.person` null); conflicting numbers across\nvendors → `conflicting_numbers` flag; no vendor answered →\n`provider_error` (`error`) or the skip reason (`noop`).\n30-day D1 cache keyed on the request filter: a repeat call replays with\n`usage.cached: true` at 0 credits; `skip_cache`,\n`X-Router-Cache: bypass`, or `Cache-Control: no-cache` skip the read\n(the fresh answer is still written). `DELETE /v1/subjects/{subject_key}`\npurges cached answers. API tenants only — not in `openapi.es.yaml`, no\nContact/Lead stamping.\n",
         "operationId": "personPhone",
         "parameters": [
           {
@@ -12722,7 +12759,7 @@
     },
     "/v1/person/title": {
       "post": {
-        "description": "For persona routing, sequencing and CRM title stamps. Input is an\n`email` or a `linkedin_url` (one is required); `first_name` /\n`last_name` are used only to reject a profile that belongs to someone\nelse (`person_mismatch`) — a name never infers anything.\n`company_domain` is match-only: a vendor title at a different current\nemployer is never a hit (`ambiguous` + `employer_mismatch`).\n\n`fields` picks the answer: any of `title`,\n`seniority`, `function` (omit = all three). A vendor that can feed\nnone of them is not called. v1 vendors return `title`;\n`seniority` / `function` are derived from it (keyword tables, then a\njudge on balance and above). `result.field_sources` says how each\nfield was produced (`vendor` | `derived` | `jev`).\n\nPaths (`routing.path`, omit = `balance`; `value` / `fast` /\n`name_only` → speed, `auto` → balance):\n- `speed` — fastest; keyword classification only, never `high`.\n  1 credit on a hit.\n- `balance` — more sources and checks (including your own ZoomInfo\n  key when connected). 2 credits on a hit.\n- `accuracy` — independent confirmation; agreement is `high`, a\n  disagreement keeps the newer role and flags `conflicting_titles`.\n  10 s cap. 3 credits on a hit.\n- `coverage` — highest fill. 5 credits on a hit.\n\nOutcome-priced: a hit bills the path price once;\na miss, a partial (`fields_incomplete`) and a timeout bill 0. ZoomInfo\nruns only on your own key. When the answer comes from your own key\n(BYOK) a delivered hit bills a flat 0.1 credit instead of the path\nprice; you pay your vendor directly. `decision.outcome` `hit` iff every requested field is\nanswered at medium or high confidence; some but not all →\n`fields_incomplete` (`ambiguous`, values withheld, names in\n`result.answered_fields`); headline-only or wrong-employer evidence →\n`ambiguous`; nothing → `zero_hits` (`miss`, `result.person` null).\nConflicting titles return the newer role at low confidence.\nOptional `min_confidence` overrides the path floor; below-floor\nblanks the fields and bills as a miss.\n30-day D1 cache keyed on path + `fields` + `company_domain` +\n`routing.only` / `ignore` (replay 0 credits; `skip_cache`,\n`X-Router-Cache: bypass`, `Cache-Control: no-cache` skip the read).\n`DELETE /v1/subjects/{subject_key}` purges cached answers. API tenants\nonly — not in `openapi.es.yaml`, no Contact/Lead stamping.\n",
+        "description": "For persona routing, sequencing and CRM title stamps. Input is an\n`email` or a `linkedin_url` (one is required); `first_name` /\n`last_name` are used only to reject a profile that belongs to someone\nelse (`person_mismatch`) — a name never infers anything.\n`company_domain` is match-only: a vendor title at a different current\nemployer is never a hit (`ambiguous` + `employer_mismatch`).\n\n`fields` picks the answer: any of `title`,\n`seniority`, `function` (omit = all three). A vendor that can feed\nnone of them is not called. v1 vendors return `title`;\n`seniority` / `function` are derived from it (keyword tables, then a\njudge on balance and above). `result.field_sources` says how each\nfield was produced (`vendor` | `derived` | `jev`).\n\nPaths (`routing.path`, omit = `balance`; `value` / `fast` /\n`name_only` → speed, `auto` → balance):\n- `speed` — fastest; keyword classification only, never `high`.\n  1 credit on a hit.\n- `balance` — more sources and checks (including your own ZoomInfo\n  key when connected). 2 credits on a hit.\n- `accuracy` — independent confirmation; agreement is `high`, a\n  disagreement keeps the newer role and flags `conflicting_titles`.\n  10 s cap. 3 credits on a hit.\n- `coverage` — highest fill. 5 credits on a hit.\n\nOutcome-priced: a hit bills the path price once;\na miss, a partial (`fields_incomplete`) and a timeout bill 0. ZoomInfo\nruns only on your own key. When the answer comes from your own key\n(BYOK) a delivered hit bills a flat 0.1 credit instead of the path\nprice; you pay your vendor directly. `decision.outcome` `hit` iff every requested field is\nanswered at medium or high confidence; some but not all →\n`fields_incomplete` (`ambiguous`, values withheld, names in\n`result.answered_fields`); headline-only or wrong-employer evidence →\n`ambiguous`; nothing → `zero_hits` (`miss`, `result.person` null).\nConflicting titles return the newer role at low confidence.\nOptional `min_confidence` overrides the path floor; below-floor\nblanks the fields, `person`, `company` and `sources`, and bills as\na miss.\n30-day D1 cache keyed on path + `fields` + `company_domain` +\n`routing.only` / `ignore` (replay 0 credits; `skip_cache`,\n`X-Router-Cache: bypass`, `Cache-Control: no-cache` skip the read).\n`DELETE /v1/subjects/{subject_key}` purges cached answers. API tenants\nonly — not in `openapi.es.yaml`, no Contact/Lead stamping.\n",
         "operationId": "personTitle",
         "parameters": [
           {
@@ -12888,7 +12925,7 @@
     },
     "/v1/person/verify-employment": {
       "post": {
-        "description": "Pre-flight before email. Two-field shape (2026-09-22): **employment_status**\nplus optional **`zoominfo_contact_id`**.\n**One email validator** per request. `findymail` is a BYOK alternate\nvalidator only when the tenant/request explicitly selects it\n(`routing.only: [\"findymail\"]` or an explicit `order`). Never call both\nvalidators on the same request. No web search on this capability.\nOutboundSync sets `routing.path` (`speed` | `balance` | `accuracy`; omit = `balance`).\n`value` / `auto` / `coverage` / `fast` / `name_only` are `400 invalid_routing`.\n`speed`: email validation + mailbox-vs-expected-company domain check\n(the corrected or the as-sent domain matches, so a legacy mailbox at a\nrebranded company is not a mismatch). No `email_to_profile`, no\njob-change hop. Cap 0.5. Surfaces bounce status + catch-all + SEG + role\nin `result.email_validation` and `decision.summary`; `result.employment`\ncarries the low-confidence speed verdict (`still_there` / `unknown`;\nbusiness mailbox on another domain is `unknown` with\n`explain.speed_domain_check: domain_mismatch`, not `left`) with its basis\nin `explain.speed_domain_check`. Confidence caps at low on speed — only\na hard-bounce block is high. Use balance/accuracy to block on employment\nleft.\n`balance`: validate + a paid LinkedIn profile lookup when no LinkedIn URL,\nthen a job-change check when expected company is present. Cap 13.5\n(validate 0.5 + profile 10 + job-change 3). `allow_paid_linkedin_lookup` is\ndefault-on; set `false` to opt out. Flag still requires\n`max_provider_credits` ≥ 13 (find + job-change) or `400 invalid_routing`.\n`accuracy`: same + an independent corroboration lookup (cap 14.5).\nAn empty or failed corroboration lowers confidence — no separate abstain SKU.\nAfter the employment decision, when a ZoomInfo key is connected and we\nstill lack a contact id, a ZoomInfo contact lookup by email\n(`continueForContactId`) attaches `result.zoominfo_contact_id`. Id attach only —\ndoes not overwrite person name / title / company / LinkedIn or change\n`decision.outcome` / `result.employment` / confidence. A ZoomInfo miss/error/`not_configured`\nkeeps the employment answer. Contact id is **not** required for `es_decision: hit`\n(company stamp-safe hit still needs `zoominfo_company_id`).\nDecision outcomes: `high_confidence_send` | `low_confidence_send` |\n`low_confidence_block` | `high_confidence_block` | `no_decision`.\nFour-way answers map `es_decision` → `hit`. Catch-all / SEG / employment inform\nthe bucket and live in explain, not as fifth outcomes.\nDefault `max_provider_credits` is 13.5 (`balance`). `speed` 0.5. `accuracy` 14.5.\nYou are only charged when an answer is delivered: `still_there`,\n`left`, or a definitive invalid mailbox. `unknown`, errors, timeouts,\nand empty results bill 0. Any hop served by your own key (BYOK) bills a flat 0.1 credit.\nZoomInfo contact search estimate is 0 — does not lower LinkedIn caps.\nZoomInfo uses the same BYOK rules as company (`docs/byok-zoominfo.md`).\n`min_confidence` is not part of this request: it is still accepted for\ncompatibility and validated (a value other than `high` | `medium` |\n`low` is `400 validation_failed`), but it has no effect.\n",
+        "description": "Pre-flight before email. Two-field shape (2026-09-22): **employment_status**\nplus optional **`zoominfo_contact_id`**.\n**One email validator** per request. `findymail` is a BYOK alternate\nvalidator only when the tenant/request explicitly selects it\n(`routing.only: [\"findymail\"]` or an explicit `order`). Never call both\nvalidators on the same request. No web search on this capability.\nOutboundSync sets `routing.path` (`speed` | `balance` | `accuracy`; omit = `balance`).\n`value` / `auto` / `coverage` / `fast` / `name_only` are `400 invalid_routing`.\n`speed`: email validation + mailbox-vs-expected-company domain check\n(the corrected or the as-sent domain matches, so a legacy mailbox at a\nrebranded company is not a mismatch). No `email_to_profile`, no\njob-change hop. Cap 0.5. Surfaces bounce status + catch-all + SEG + role\nin `result.email_validation` and `decision.summary`; `result.employment`\ncarries the low-confidence speed verdict (`still_there` / `unknown`;\nbusiness mailbox on another domain is `unknown` with\n`explain.speed_domain_check: domain_mismatch`, not `left`) with its basis\nin `explain.speed_domain_check`. Confidence caps at low on speed — only\na hard-bounce block is high. Use balance/accuracy to block on employment\nleft.\n`balance`: validate + a paid LinkedIn profile lookup when no LinkedIn URL,\nthen a job-change check when expected company is present. Cap 13.5\n(validate 0.5 + profile 10 + job-change 3). `allow_paid_linkedin_lookup` is\ndefault-on; set `false` to opt out. Flag still requires\n`max_provider_credits` ≥ 13 (find + job-change) or `400 invalid_routing`.\n`accuracy`: same + an independent corroboration lookup (cap 14.5).\nAn empty or failed corroboration lowers confidence — no separate abstain SKU.\nAfter the employment decision, when a ZoomInfo key is connected and we\nstill lack a contact id, a ZoomInfo contact lookup by email\n(`continueForContactId`) attaches `result.zoominfo_contact_id`. Id attach only —\ndoes not overwrite person name / title / company / LinkedIn or change\n`decision.outcome` / `result.employment` / confidence. A ZoomInfo miss/error/`not_configured`\nkeeps the employment answer. Contact id is **not** required for `es_decision: hit`\n(company stamp-safe hit still needs `zoominfo_company_id`).\nDecision outcomes: `high_confidence_send` | `low_confidence_send` |\n`low_confidence_block` | `high_confidence_block` | `no_decision`.\nFour-way answers map `es_decision` → `hit`. Catch-all / SEG / employment inform\nthe bucket and live in explain, not as fifth outcomes.\nDefault `max_provider_credits` is 13.5 (`balance`). `speed` 0.5. `accuracy` 14.5.\nYou are only charged when an answer is delivered: `still_there`,\n`left`, or a definitive invalid mailbox. `unknown`, errors, timeouts,\nand empty results bill 0. An unbilled answer returns no\n`email_validation`, `current_company` or matched profile, and\n`person` echoes the request. Any hop served by your own key (BYOK) bills a flat 0.1 credit.\nZoomInfo contact search estimate is 0 — does not lower LinkedIn caps.\nZoomInfo uses the same BYOK rules as company (`docs/byok-zoominfo.md`).\n`min_confidence` is not part of this request: it is still accepted for\ncompatibility and validated (a value other than `high` | `medium` |\n`low` is `400 validation_failed`), but it has no effect.\n",
         "operationId": "personVerifyEmployment",
         "parameters": [
           {

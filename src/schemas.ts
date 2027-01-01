@@ -501,6 +501,12 @@ export const DecideCompanyDescriptionInput = {
   ...CommonRunOptions,
 };
 
+export const MinConfidence = z
+  .enum(["high", "medium", "low"])
+  .describe(
+    "Optional write floor; overrides the path default (speed / coverage / no-path = low, balance = medium, accuracy = high). A below-floor answer is withheld (blank, confidence kept) and bills 0. When the run billed 0, the withheld value is not returned anywhere in the body, including evidence, candidates and cache replays.",
+  );
+
 const PersonLanguagePath = z.enum(["speed", "balance", "accuracy"]);
 
 export const PersonLanguageInput = {
@@ -530,6 +536,7 @@ export const PersonLanguageInput = {
     })
     .optional()
     .describe("Nested alternative to the top-level person fields."),
+  min_confidence: MinConfidence.optional(),
   routing: z
     .object({
       path: PersonLanguagePath.optional().describe(
@@ -569,6 +576,13 @@ export const PHONE_TYPE_VALUES = [
   "other",
   "unknown",
 ] as const;
+
+export const PersonPhonePath = z.enum([
+  "speed",
+  "balance",
+  "accuracy",
+  "coverage",
+]);
 
 export const PersonPhoneInput = {
   email: z
@@ -616,8 +630,12 @@ export const PersonPhoneInput = {
     .describe(
       "Which format fills `number` on best_phone and phones[]: e164 (default) | international | national | digits | digits_national. Every phone also carries e164 and all five under `formats`. Presentation only — not part of the cache key.",
     ),
+  min_confidence: MinConfidence.optional(),
   routing: z
     .object({
+      path: PersonPhonePath.optional().describe(
+        "speed (cheapest/fastest) | balance (default; best single number) | accuracy (independent confirmation for high, else withhold) | coverage (several numbers).",
+      ),
       only: z
         .array(ProviderName)
         .optional()
@@ -631,7 +649,7 @@ export const PersonPhoneInput = {
     })
     .optional()
     .describe(
-      "Only routing.only / routing.ignore are honored (part of the cache key). path / preset / order are ignored — the ladder is locked.",
+      "path picks the router mode; only / ignore filter the vendor pool (part of the cache key). order is ignored — the planner orders vendors per request.",
     ),
   skip_cache: z
     .boolean()
@@ -695,6 +713,7 @@ export const PersonTitleInput = {
     .describe(
       "Which answers you want: title | seniority | function. Omit = all three. The ladder walks until every requested field is answered; part of the cache key.",
     ),
+  min_confidence: MinConfidence.optional(),
   routing: z
     .object({
       path: PersonTitlePath.optional().describe(
@@ -734,12 +753,6 @@ export const PersonTitleInput = {
     .describe("When true, send X-Router-Cache: bypass (same as skip_cache)."),
   ...CommonRunOptions,
 };
-
-export const MinConfidence = z
-  .enum(["high", "medium", "low"])
-  .describe(
-    "Optional write floor; overrides the path default. A below-floor answer is withheld (blank, confidence kept) and bills 0.",
-  );
 
 export const DecideCompanyXAccountInput = {
   name: z
@@ -1030,7 +1043,7 @@ export const PersonEmailInput = {
     .max(30_000)
     .optional()
     .describe(
-      "Vendor-call window in milliseconds from after pre-call D1 (cache, credentials, insert-run). Omit for path defaults (12000 on speed/balance, 15000 on accuracy/coverage). LinkedIn-only lookups often need 10–18s; raise toward 30000 on slow profiles or after provider_timeout. Out-of-range values are 400 validation_failed, not clamped.",
+      "Optional vendor-call window from after pre-call D1, in milliseconds. Omit to keep the path default (12000 on speed/balance, 15000 on accuracy/coverage). Allowed range is 5000 through 30000 (callers may go below the path default). Values outside the range are 400 validation_failed (max_wait_ms_out_of_range), not clamped.",
     ),
   ...CommonRunOptions,
 };
@@ -1265,6 +1278,7 @@ export const FEEDBACK_CAPABILITY_VALUES = [
   "person.name",
   "person.email",
   "person.phone",
+  "person.title",
   "email.verify",
   "company.domain",
   "company.hierarchy",

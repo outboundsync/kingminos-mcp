@@ -368,6 +368,7 @@ describe("catalog-driven handlers", () => {
         arguments: {
           linkedin_url: "https://www.linkedin.com/in/example",
           first_name: "Anna",
+          min_confidence: "medium",
           routing: { path: "speed" },
           skip_cache: true,
         },
@@ -380,6 +381,7 @@ describe("catalog-driven handlers", () => {
     assert.equal(call.headers["x-router-cache"], "bypass");
     const body = JSON.parse(call.body ?? "{}") as Record<string, unknown>;
     assert.deepEqual(body.routing, { path: "speed" });
+    assert.equal(body.min_confidence, "medium");
     assert.equal(body.skip_cache, true);
     assert.equal(body.first_name, "Anna");
   });
@@ -392,6 +394,11 @@ describe("catalog-driven handlers", () => {
         arguments: { email: "a@b.com", routing: { path: "coverage" } },
       });
       assert.equal(result.isError, true);
+      const badFloor = await client.callTool({
+        name: "person_language",
+        arguments: { email: "a@b.com", min_confidence: "certain" },
+      });
+      assert.equal(badFloor.isError, true);
     });
     assert.equal(calls.length, 0);
   });
@@ -421,7 +428,8 @@ describe("catalog-driven handlers", () => {
           phone_types: ["mobile"],
           max_results: 3,
           format: "national",
-          routing: { only: ["wiza"] },
+          min_confidence: "high",
+          routing: { path: "accuracy", only: ["wiza"] },
           cache_bypass: true,
         },
       });
@@ -436,7 +444,8 @@ describe("catalog-driven handlers", () => {
     assert.deepEqual(body.phone_types, ["mobile"]);
     assert.equal(body.max_results, 3);
     assert.equal(body.format, "national");
-    assert.deepEqual(body.routing, { only: ["wiza"] });
+    assert.equal(body.min_confidence, "high");
+    assert.deepEqual(body.routing, { path: "accuracy", only: ["wiza"] });
     assert.equal(body.first_name, "Anna");
     assert.equal(body.cache_bypass, undefined);
   });
@@ -459,6 +468,16 @@ describe("catalog-driven handlers", () => {
         arguments: { email: "a@b.com", format: "dots" },
       });
       assert.equal(badFormat.isError, true);
+      const badFloor = await client.callTool({
+        name: "person_phone",
+        arguments: { email: "a@b.com", min_confidence: "certain" },
+      });
+      assert.equal(badFloor.isError, true);
+      const badPath = await client.callTool({
+        name: "person_phone",
+        arguments: { email: "a@b.com", routing: { path: "turbo" } },
+      });
+      assert.equal(badPath.isError, true);
     });
     assert.equal(calls.length, 0);
   });
@@ -470,6 +489,7 @@ describe("catalog-driven handlers", () => {
       const description = tool?.description ?? "";
       assert.match(description, /work email or LinkedIn URL/);
       assert.match(description, /conflicting_numbers caps it at low/);
+      assert.match(description, /line_type_unverified/);
       assert.match(description, /match-only/i);
       assert.match(description, /conflicting_numbers/);
     });
@@ -484,6 +504,7 @@ describe("catalog-driven handlers", () => {
           email: "anna@example.com",
           company_domain: "example.com",
           fields: ["seniority", "function"],
+          min_confidence: "high",
           routing: { path: "accuracy", ignore: ["wiza"] },
           cache_bypass: true,
         },
@@ -497,6 +518,7 @@ describe("catalog-driven handlers", () => {
     assert.equal(call.headers["x-router-cache"], "bypass");
     const body = JSON.parse(call.body ?? "{}") as Record<string, unknown>;
     assert.deepEqual(body.fields, ["seniority", "function"]);
+    assert.equal(body.min_confidence, "high");
     assert.deepEqual(body.routing, { path: "accuracy", ignore: ["wiza"] });
     assert.equal(body.company_domain, "example.com");
     assert.equal(body.cache_bypass, undefined);
@@ -515,6 +537,11 @@ describe("catalog-driven handlers", () => {
         arguments: { email: "a@b.com", routing: { path: "turbo" } },
       });
       assert.equal(badPath.isError, true);
+      const badFloor = await client.callTool({
+        name: "person_title",
+        arguments: { email: "a@b.com", min_confidence: "certain" },
+      });
+      assert.equal(badFloor.isError, true);
     });
     assert.equal(calls.length, 0);
   });
@@ -960,6 +987,27 @@ describe("catalog-driven handlers", () => {
       assert.equal(high.isError, true);
     });
     assert.equal(calls.length, 0);
+  });
+
+  it("accepts person.title capability on submit_feedback", async () => {
+    const { calls } = captureFetch();
+    await withClient(async (client) => {
+      const result = await client.callTool({
+        name: "submit_feedback",
+        arguments: {
+          category: "data_quality",
+          summary: "Returned the wrong job title",
+          details: "Title did not match the current role for this email.",
+          source: "agent",
+          capability: "person.title",
+          run_id: "kmrun_test",
+        },
+      });
+      assert.equal(result.isError, undefined);
+    });
+    assert.equal(calls.length, 1);
+    const body = JSON.parse(calls[0]?.body ?? "{}");
+    assert.equal(body.capability, "person.title");
   });
 
   it("accepts email.verify and person.email capabilities on submit_feedback", async () => {
